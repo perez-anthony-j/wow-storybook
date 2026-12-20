@@ -11,7 +11,7 @@ import { WOW_ENVIRONMENT_LUA } from "./wow-environment.ts";
 
 type LuaState = number;
 type LuaRef = LuaTableRef | LuaFunctionRef;
-type LuaError = NonNullable<LuaCallResult["error"]>;
+export type LuaError = NonNullable<LuaCallResult["error"]>;
 
 interface Registration {
   pointer: number;
@@ -19,16 +19,12 @@ interface Registration {
   weak: WeakRef<LuaRef>;
 }
 
-interface HostEntry {
-  name: string;
-  fn: HostFunction;
-}
-
 const ERROR_HANDLER_LUA = `
+local names = ...
 local traceback, getinfo, tostring, type, error, assert = debug.traceback, debug.getinfo, tostring, type, error, assert
 return function(message)
   local info = getinfo(2, "nSf")
-  local call = info and info.what == "C" and info.func ~= error and info.func ~= assert and info.name or nil
+  local call = info and info.what == "C" and info.func ~= error and info.func ~= assert and (names[info.func] or info.name) or nil
   if type(message) ~= "string" then
     message = tostring(message)
   end
@@ -37,6 +33,21 @@ end
 `;
 
 const POSITION = /^(.+?):(\d+): /s;
+const TRACEBACK_HEADER = /^\nstack traceback:\n/;
+
+/**
+ * A {@link LuaRuntime} with the hooks the preview host needs beyond the
+ * engine contract.
+ */
+export interface WowLuaRuntime extends LuaRuntime {
+  /**
+   * Registers the listener that receives every error reaching the client's
+   * default error handler (the one `geterrorhandler()` returns until an addon
+   * calls `seterrorhandler`), such as an error inside `securecall`. Replaces
+   * any earlier listener; errors raised while none is registered are dropped.
+   */
+  onUnhandledError(listener: (error: LuaError) => void): void;
+}
 
 /**
  * Creates a Lua 5.1 state with the WoW client's global environment. The
@@ -44,19 +55,24 @@ const POSITION = /^(.+?):(\d+): /s;
  * runtime is synchronous. `wasmUrl` overrides where the `.wasm` file is
  * fetched from, for bundled browser pages that do not serve it beside the
  * wasmoon module.
+ *
+ * `date` and `time` use the host's local time zone, as the client uses the
+ * player's. `GetTime`, `GetTimePreciseSec` and `debugprofilestop` read the
+ * host's `performance.now()`.
  */
-export async function createLuaRuntime(wasmUrl?: string): Promise<LuaRuntime> {
+export async function createLuaRuntime(wasmUrl?: string): Promise<WowLuaRuntime> {
   const api = await LuaApi.initialize(wasmUrl);
   return new WasmLuaRuntime(api);
 }
 
-class WasmLuaRuntime implements LuaRuntime {
+class WasmLuaRuntime implements WowLuaRuntime {
   private readonly api: LuaApi;
   private readonly L: LuaState;
   private readonly refs = new WeakMap<LuaRef, number>();
   private readonly byPointer = new Map<number, WeakRef<LuaRef>>();
   private readonly finalizer: FinalizationRegistry<Registration>;
-  private readonly hostFunctions = new Map<number, HostEntry>();
+  private readonly hostFunctions = new Map<number, HostFunction>();
+  private readonly hostNames: LuaTableRef;
   private readonly chunkNames = new Set<string>();
   private readonly callTrampoline: number;
   private readonly hostMetatableRef: number;
@@ -65,6 +81,7 @@ class WasmLuaRuntime implements LuaRuntime {
   private readonly assignRef: number;
   private nextHostId = 1;
   private closed = false;
+  private unhandledListener: ((error: LuaError) => void) | null = null;
 
   constructor(api: LuaApi) {
     this.api = api;
@@ -80,13 +97,28 @@ class WasmLuaRuntime implements LuaRuntime {
     api.lua_setfield(this.L, -2, "__gc");
     this.hostMetatableRef = api.luaL_ref(this.L, LUA_REGISTRYINDEX);
 
-    this.errorHandlerRef = this.loadInternal(ERROR_HANDLER_LUA, "=error-handler");
+    this.hostNames = this.createTable();
+    const weakKeys = this.createTable();
+    this.setField(weakKeys, "__mode", "k");
+    this.setMetatable(this.hostNames, weakKeys);
+
+    this.errorHandlerRef = this.loadInternal(ERROR_HANDLER_LUA, "=error-handler", [this.hostNames]);
     this.indexRef = this.loadInternal("return function(t, k) return t[k] end", "=index");
     this.assignRef = this.loadInternal("return function(t, k, v) t[k] = v end", "=assign");
-    api.luaL_unref(this.L, LUA_REGISTRYINDEX, this.loadInternal(WOW_ENVIRONMENT_LUA, "=wow-environment"));
+    const report = this.createFunction("report", (message, stack) => {
+      this.unhandledListener?.(this.parseError(String(message), String(stack).replace(TRACEBACK_HEADER, ""), null));
+    });
+    const clock = this.createFunction("clock", () => performance.now());
+    api.luaL_unref(this.L, LUA_REGISTRYINDEX, this.loadInternal(WOW_ENVIRONMENT_LUA, "=wow-environment", [report, clock]));
+  }
+
+  onUnhandledError(listener: (error: LuaError) => void): void {
+    this.unhandledListener = listener;
   }
 
   run(source: string, chunkName: string, args: LuaValue[] = []): LuaCallResult {
+    const foreign = this.rejectForeign(args);
+    if (foreign) return foreign;
     const { api, L } = this;
     this.chunkNames.add(chunkName);
     const base = api.lua_gettop(L);
@@ -101,6 +133,8 @@ class WasmLuaRuntime implements LuaRuntime {
   }
 
   call(fn: LuaFunctionRef, args: LuaValue[] = []): LuaCallResult {
+    const foreign = this.rejectForeign([fn, ...args]);
+    if (foreign) return foreign;
     const { api, L } = this;
     const base = api.lua_gettop(L);
     api.lua_rawgeti(L, LUA_REGISTRYINDEX, this.errorHandlerRef);
@@ -157,12 +191,17 @@ class WasmLuaRuntime implements LuaRuntime {
   createFunction(name: string, fn: HostFunction): LuaFunctionRef {
     const { api, L } = this;
     const id = this.nextHostId++;
-    this.hostFunctions.set(id, { name, fn });
+    this.hostFunctions.set(id, fn);
     const userdata = api.lua_newuserdata(L, 4);
     api.module.setValue(userdata, id, "i32");
     api.lua_rawgeti(L, LUA_REGISTRYINDEX, this.hostMetatableRef);
     api.lua_setmetatable(L, -2);
     api.lua_pushcclosure(L, this.callTrampoline, 1);
+    this.pushRef(L, this.hostNames);
+    api.lua_pushvalue(L, -2);
+    api.lua_pushstring(L, name);
+    api.lua_rawset(L, -3);
+    api.lua_settop(L, -2);
     return this.popRef(L, "function");
   }
 
@@ -181,6 +220,8 @@ class WasmLuaRuntime implements LuaRuntime {
   }
 
   private callInternal(ref: number, args: LuaValue[]): LuaCallResult {
+    const foreign = this.rejectForeign(args);
+    if (foreign) return foreign;
     const { api, L } = this;
     const base = api.lua_gettop(L);
     api.lua_rawgeti(L, LUA_REGISTRYINDEX, this.errorHandlerRef);
@@ -188,11 +229,21 @@ class WasmLuaRuntime implements LuaRuntime {
     return this.protectedCall(base, args);
   }
 
-  private loadInternal(source: string, chunkName: string): number {
+  private loadInternal(source: string, chunkName: string, args: LuaValue[] = []): number {
     const { api, L } = this;
     api.luaL_loadbuffer(L, source, api.module.lengthBytesUTF8(source), chunkName);
-    api.lua_call(L, 0, 1);
+    this.pushValues(L, args);
+    api.lua_call(L, args.length, 1);
     return api.luaL_ref(L, LUA_REGISTRYINDEX);
+  }
+
+  private rejectForeign(values: LuaValue[]): LuaCallResult | null {
+    for (const value of values) {
+      if (value === null || typeof value !== "object" || this.refs.has(value)) continue;
+      const message = `Lua ${value.kind} reference does not belong to this runtime`;
+      return { ok: false, values: [], error: { message, file: null, line: null, call: null, stack: null } };
+    }
+    return null;
   }
 
   private protectedCall(base: number, args: LuaValue[]): LuaCallResult {
@@ -217,7 +268,7 @@ class WasmLuaRuntime implements LuaRuntime {
     api.lua_rawgeti(L, -1, 1);
     const message = api.lua_tolstring(L, -1, null);
     api.lua_rawgeti(L, -2, 2);
-    const stack = api.lua_tolstring(L, -1, null).replace(/^\nstack traceback:\n/, "");
+    const stack = api.lua_tolstring(L, -1, null).replace(TRACEBACK_HEADER, "");
     api.lua_rawgeti(L, -3, 3);
     const call = api.lua_type(L, -1) === LuaType.String ? api.lua_tolstring(L, -1, null) : null;
     api.lua_settop(L, -4);
@@ -239,25 +290,24 @@ class WasmLuaRuntime implements LuaRuntime {
 
   private invokeHost(L: LuaState): number {
     const { api } = this;
-    const userdata = api.lua_touserdata(L, api.lua_upvalueindex(1));
-    const entry = this.hostFunctions.get(api.module.getValue(userdata, "i32"));
-    if (!entry) throw new Error("host function called after it was collected");
-    const args: LuaValue[] = [];
-    const top = api.lua_gettop(L);
-    for (let index = 1; index <= top; index++) args.push(this.readValue(L, index));
-    let result: LuaValue[] | LuaValue | void;
     try {
-      result = entry.fn(...args);
+      const userdata = api.lua_touserdata(L, api.lua_upvalueindex(1));
+      const fn = this.hostFunctions.get(api.module.getValue(userdata, "i32"));
+      if (!fn) throw new Error("host function called after it was collected");
+      const args: LuaValue[] = [];
+      const top = api.lua_gettop(L);
+      for (let index = 1; index <= top; index++) args.push(this.readValue(L, index));
+      const result = fn(...args);
+      if (result === undefined) return 0;
+      const values = Array.isArray(result) ? result : [result];
+      this.pushValues(L, values);
+      return values.length;
     } catch (error) {
       api.luaL_where(L, 1);
       api.lua_pushstring(L, error instanceof Error ? error.message : String(error));
       api.lua_concat(L, 2);
       return api.lua_error(L);
     }
-    if (result === undefined) return 0;
-    const values = Array.isArray(result) ? result : [result];
-    this.pushValues(L, values);
-    return values.length;
   }
 
   private collectHost(L: LuaState): number {
