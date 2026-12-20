@@ -43,8 +43,32 @@ const FILE = `PreviewRecorderDB = {
 describe("parseSavedVariables", () => {
   it("parses the client output shape", () => {
     const result = parseSavedVariables(FILE);
-    expect(Object.keys(result)).toEqual(["PreviewRecorderDB"]);
-    expect(JSON.stringify(result)).toContain('"frames":[{');
+    expect(result).toEqual({
+      PreviewRecorderDB: {
+        recordings: {
+          MyAddon: {
+            main: {
+              schemaVersion: 1,
+              addon: "MyAddon",
+              story: "main",
+              clientBuild: "11.0.2.56789",
+              interfaceVersion: 110002,
+              uiScale: 0.5333,
+              screen: { width: 1365.33, height: 768 },
+              frames: [
+                {
+                  path: "MyAddonFrame",
+                  objectType: "Frame",
+                  shown: true,
+                  rect: { left: 100, bottom: -20.5, width: 300, height: 200 },
+                },
+                { path: "MyAddonFrame.c1", objectType: "Button", shown: false, rect: false },
+              ],
+            },
+          },
+        },
+      },
+    });
   });
 
   it("parses scalars", () => {
@@ -60,6 +84,29 @@ H = nil
 I = "say \\"hi\\"\\n\\\\ \\65"
 J = 'it\\'s'`),
     ).toEqual({ A: -1.5, B: 1000, C: 31, D: -16, E: 0.25, F: true, G: false, H: null, I: 'say "hi"\n\\ A', J: "it's" });
+  });
+
+  it("decodes escaped UTF-8 byte sequences as UTF-8", () => {
+    expect(parseSavedVariables('A = "caf\\195\\169 \\226\\130\\172 \\240\\159\\152\\128"\nB = "caf\u00e9"')).toEqual({
+      A: "caf\u00e9 \u20ac \u{1F600}",
+      B: "caf\u00e9",
+    });
+  });
+
+  it("treats a backslash before a line break as a newline", () => {
+    expect(parseSavedVariables('A = "a\\\nb"\nB = "c\\\r\nd"\nC = 1')).toEqual({ A: "a\nb", B: "c\nd", C: 1 });
+  });
+
+  it("parses long strings and block comments", () => {
+    expect(
+      parseSavedVariables(
+        "--[[ block\ncomment ]] A = [[one\ntwo]]\n--[==[ x ]] y ]==] B = [=[\nfirst]]kept]=]\nC = { [[p]], [==[q]==] }\n-- [[ not a block\nD = 4",
+      ),
+    ).toEqual({ A: "one\ntwo", B: "first]]kept", C: ["p", "q"], D: 4 });
+  });
+
+  it("counts lines through block comments and long strings", () => {
+    expect(() => parseSavedVariables("--[[\n\n]] A = [[\n\n]]\nB = ,")).toThrow(/line 6/);
   });
 
   it("parses tables of every key style", () => {
@@ -107,9 +154,10 @@ describe("readRecording", () => {
   it("converts false rects to null and validates", () => {
     const recording = readRecording(FILE, "MyAddon", "main");
     expect(recording.clientBuild).toBe("11.0.2.56789");
-    expect(recording.frames).toHaveLength(2);
-    expect(recording.frames[0]?.rect).toEqual({ left: 100, bottom: -20.5, width: 300, height: 200 });
-    expect(recording.frames[1]?.rect).toBeNull();
+    expect(recording.frames).toEqual([
+      { path: "MyAddonFrame", objectType: "Frame", shown: true, rect: { left: 100, bottom: -20.5, width: 300, height: 200 } },
+      { path: "MyAddonFrame.c1", objectType: "Button", shown: false, rect: null },
+    ]);
   });
 
   it("throws a typed error when absent", () => {

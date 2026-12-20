@@ -9,12 +9,28 @@ export class ClientBuildMismatchError extends Error {
   }
 }
 
+export class ScreenMismatchError extends Error {
+  constructor(recorded: Recording["screen"], preview: FrameSnapshot["screen"]) {
+    super(
+      `recording was made at ${recorded.width}x${recorded.height} UI units, the preview ran at ${preview.width}x${preview.height}`,
+    );
+    this.name = "ScreenMismatchError";
+  }
+}
+
+export interface LayoutComparison {
+  differences: LayoutDifference[];
+  unresolvedInPreview: string[];
+}
+
 export interface CompareOptions {
   tolerance?: number;
   clientBuild?: string;
 }
 
 type Delta = NonNullable<LayoutDifference["delta"]>;
+
+const SCREEN_TOLERANCE = 0.01;
 
 const GENERATED_SEGMENTS = /(?:\.[cr]\d+)+$/;
 
@@ -27,14 +43,25 @@ function rectDelta(recorded: Rect, preview: Rect): Delta {
   };
 }
 
+/** The screen size the preview must run at for its layout to be comparable with `recording`. */
+export function screenForRecording(recording: Recording): Recording["screen"] {
+  return { width: recording.screen.width, height: recording.screen.height };
+}
+
 export function compareLayout(
   recording: Recording,
   snapshot: FrameSnapshot,
   options: CompareOptions = {},
-): LayoutDifference[] {
+): LayoutComparison {
   const tolerance = options.tolerance ?? DEFAULT_LAYOUT_TOLERANCE;
   if (options.clientBuild !== undefined && options.clientBuild !== recording.clientBuild) {
     throw new ClientBuildMismatchError(options.clientBuild, recording.clientBuild);
+  }
+  if (
+    Math.abs(recording.screen.width - snapshot.screen.width) > SCREEN_TOLERANCE ||
+    Math.abs(recording.screen.height - snapshot.screen.height) > SCREEN_TOLERANCE
+  ) {
+    throw new ScreenMismatchError(recording.screen, snapshot.screen);
   }
 
   const previewByPath = new Map<string, Rect | null>();
@@ -46,6 +73,7 @@ export function compareLayout(
 
   const recordedPaths = new Set(recording.frames.map((frame) => frame.path));
   const differences: LayoutDifference[] = [];
+  const unresolvedInPreview: string[] = [];
 
   for (const frame of recording.frames) {
     if (frame.rect === null) {
@@ -60,6 +88,7 @@ export function compareLayout(
     }
     const preview = previewByPath.get(frame.path) ?? null;
     if (preview === null) {
+      if (previewByPath.has(frame.path)) unresolvedInPreview.push(frame.path);
       differences.push({ path: frame.path, kind: "missing-in-preview", recorded: frame.rect, preview: null, delta: null });
       continue;
     }
@@ -77,22 +106,28 @@ export function compareLayout(
     differences.push({ path, kind: "missing-in-game", recorded: null, preview, delta: null });
   }
 
-  return differences;
+  return { differences, unresolvedInPreview };
 }
 
 const round = (value: number): number => Math.round(value * 100) / 100 || 0;
 
-export function formatDifferences(differences: LayoutDifference[]): string {
+export function formatDifferences({ differences, unresolvedInPreview }: LayoutComparison): string {
+  const unresolved = new Set(unresolvedInPreview);
+  const describeKind = (difference: LayoutDifference): string =>
+    difference.preview === null && unresolved.has(difference.path) ? "unresolved in preview" : difference.kind;
   const lines = differences.map((difference) => {
     const { delta } = difference;
     const fields =
       delta === null
         ? ""
         : ` left=${round(delta.left)} bottom=${round(delta.bottom)} width=${round(delta.width)} height=${round(delta.height)}`;
-    return `${difference.path} ${difference.kind}${fields}`;
+    return `${difference.path} ${describeKind(difference)}${fields}`;
   });
   const counts = new Map<string, number>();
-  for (const { kind } of differences) counts.set(kind, (counts.get(kind) ?? 0) + 1);
+  for (const difference of differences) {
+    const kind = describeKind(difference);
+    counts.set(kind, (counts.get(kind) ?? 0) + 1);
+  }
   const breakdown = [...counts].map(([kind, count]) => `${count} ${kind}`).join(", ");
   lines.push(differences.length === 0 ? "0 differences" : `${differences.length} differences: ${breakdown}`);
   return lines.join("\n");

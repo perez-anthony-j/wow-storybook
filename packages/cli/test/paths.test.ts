@@ -22,7 +22,11 @@ function node(id: number, name: string | null, objectType: string, parentId: num
     mouseEnabled: false,
     text: null,
     textColor: null,
+    font: null,
     fontHeight: null,
+    fontFlags: null,
+    stringWidth: null,
+    stringHeight: null,
     justifyH: null,
     justifyV: null,
     texture: null,
@@ -77,5 +81,37 @@ describe("snapshotPaths", () => {
     expect(paths.has(2)).toBe(false);
     expect(paths.get(3)).toBe("Child");
     expect(paths.get(4)).toBe("Child.r1");
+  });
+
+  it("gives the bare name only to the last node created with it", () => {
+    const paths = snapshotPaths(
+      snapshot([
+        node(1, "Root", "Frame", null),
+        node(2, null, "Frame", 1),
+        node(3, "Dup", "Frame", 1),
+        node(4, null, "Texture", 3),
+        node(5, "Dup", "Frame", 1),
+        node(6, null, "Texture", 5),
+        node(7, "Dup", "Frame", null),
+        node(8, null, "Texture", 7),
+      ]),
+    );
+    expect(Object.fromEntries(paths)).toEqual({
+      1: "Root",
+      2: "Root.c1",
+      3: "Root.c2",
+      4: "Root.c2.r1",
+      5: "Root.c3",
+      6: "Root.c3.r1",
+      7: "Dup",
+      8: "Dup.r1",
+    });
+  });
+
+  it("leaves an earlier duplicate with no path when it has no named ancestor", () => {
+    const paths = snapshotPaths(
+      snapshot([node(1, "Dup", "Frame", null), node(2, null, "Frame", 1), node(3, "Dup", "Frame", null)]),
+    );
+    expect(Object.fromEntries(paths)).toEqual({ 3: "Dup" });
   });
 });
