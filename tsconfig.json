@@ -3,6 +3,7 @@
   "references": [
     { "path": "packages/contracts" },
     { "path": "packages/engine" },
-    { "path": "packages/report" }
+    { "path": "packages/report" },
+    { "path": "packages/cli" }
   ]
 }
