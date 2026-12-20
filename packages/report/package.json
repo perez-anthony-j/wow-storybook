@@ -1,0 +1,8 @@
+{
+  "name": "@wow-storybook/report",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {"@wow-storybook/contracts": "workspace:*"}
+}
