@@ -157,11 +157,12 @@ Branches are stacked. Each finished unit is one commit. Nothing merges to `main`
 | 20 | Default screen and tolerance | 1365.33 by 768 UI units; 0.5 unit tolerance in the truth check | Configurable per story | 768 is the client's UI height at default scale. The tolerance is a guess | Low |
 | 21 | Recording transport | SavedVariables file | Chat log, screenshot parsing | It is the only file an addon can write | Low |
 | 22 | Client data source | Read the install's game archives | The client's console export commands | The export works only at the login screen and is unconfirmed on current clients. The install has no font files outside the archives | Medium |
+| 23 | Archive reader | `@jamiephan/casclib` 1.0.0, pinned exactly, used only by the `extract` package | `@rhyster/wow-casc-dbc` (pure JavaScript); our own binding to CascLib | It reads the local install with no network and ships prebuilt binaries for three operating systems. The bundled CascLib source is byte-identical to upstream at the pinned commit, and the release carries build provenance from the repository's CI. The wrapper has one maintainer and is 10 months old, so it stays out of the preview path and pnpm's release-age and build-script checks stay on with no exception for it | Low |
 
 ### Not decided
 
 - **Licence.** The tool is meant to be public and has none yet.
-- **Archive reader and texture decoder.** The extraction agent is testing candidates against the `_forever_` install. Its choice comes back as a proposal.
+- **Texture decoder.** The `extract` package uses `@wowserhq/format` 0.28.0 to decode BLP textures. It was installed without sign-off and is awaiting a decision.
 - **Source for the client's API name list.** Blizzard's own documentation files from the extraction, or the per-client tables published by the wowless project (MIT).
 
 ## Where a second opinion matters most
