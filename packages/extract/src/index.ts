@@ -7,6 +7,7 @@ export type { ExtractedTexture } from "./texture.ts";
 export type { ApiNames, NamespaceApi } from "./api-names.ts";
 export {
   ArchiveReaderError,
+  BlpFormatError,
   InstallNotFoundError,
   ManifestNotFoundError,
   ProductNotFoundError,

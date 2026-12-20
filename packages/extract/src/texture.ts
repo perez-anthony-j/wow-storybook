@@ -1,6 +1,6 @@
-import { Blp, BLP_IMAGE_FORMAT } from "@wowserhq/format";
 import { access, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { decodeBlp } from "./blp.ts";
 import { ArchiveReader } from "./casc.ts";
 import { TextureUnavailableError } from "./errors.ts";
 import { normalizeGamePath } from "./listfile.ts";
@@ -13,12 +13,6 @@ export interface ExtractedTexture {
   path: string;
   file: string;
   cached: boolean;
-}
-
-export function decodeBlp(blp: Uint8Array): { width: number; height: number; rgba: Uint8Array } {
-  const bytes = Uint8Array.from(blp).buffer;
-  const image = new Blp().load(bytes).getImage(0, BLP_IMAGE_FORMAT.IMAGE_ABGR8888);
-  return { width: image.width, height: image.height, rgba: image.data };
 }
 
 function texturePathKey(texturePath: string): string {

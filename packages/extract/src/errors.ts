@@ -46,3 +46,10 @@ export class TextureUnavailableError extends Error {
     this.texturePath = texturePath;
   }
 }
+
+export class BlpFormatError extends Error {
+  constructor(reason: string) {
+    super(`Cannot decode BLP texture: ${reason}`);
+    this.name = "BlpFormatError";
+  }
+}
