@@ -63,12 +63,13 @@ export async function runPreviewCommand(options: PreviewCommandOptions): Promise
   const addon = options.addonsRoot === undefined ? basename(addonDir) : relative(addonsRoot, addonDir);
   const server = await startPreviewServer({
     addonsRoot,
+    ...(options.addonsRoot === undefined ? { scope: addon } : {}),
     ...(options.entry === undefined ? {} : { entry: options.entry }),
   });
   try {
     const query = new URLSearchParams({ addon });
     if (options.story !== undefined) query.set("story", options.story);
-    const { result } = await renderPage(`${server.url}/?${query}`, options.out, options.timeoutMs ?? PAGE_TIMEOUT_MS);
+    const { result } = await renderPage(`${server.url}/?${query}#token=${server.token}`, options.out, options.timeoutMs ?? PAGE_TIMEOUT_MS);
     const report = buildReport({
       addon: result.addon,
       story: result.story ?? "(none)",

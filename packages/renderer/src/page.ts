@@ -32,14 +32,15 @@ export interface PageDependencies {
   fontFaces?: readonly FontFaceSource[];
 }
 
-export function createHttpAddonFiles(origin: string): AddonFiles {
+export function createHttpAddonFiles(origin: string, token: string): AddonFiles {
+  const headers = { "x-preview-token": token };
   return {
     async readText(path) {
-      const response = await fetch(`${origin}/addons/${path.split("/").map(encodeURIComponent).join("/")}`);
+      const response = await fetch(`${origin}/addons/${path.split("/").map(encodeURIComponent).join("/")}`, { headers });
       return response.ok ? response.text() : null;
     },
     async list(prefix) {
-      const response = await fetch(`${origin}/addons-list?prefix=${encodeURIComponent(prefix)}`);
+      const response = await fetch(`${origin}/addons-list?prefix=${encodeURIComponent(prefix)}`, { headers });
       return (await response.json()) as string[];
     },
   };
@@ -52,12 +53,14 @@ export function createHttpAddonFiles(origin: string): AddonFiles {
 export async function startPreviewPage(dependencies: PageDependencies, container: HTMLElement): Promise<void> {
   const query = new URLSearchParams(window.location.search);
   const addon = query.get("addon");
+  const token = new URLSearchParams(window.location.hash.slice(1)).get("token");
   try {
     if (addon === null) throw new Error("missing addon query parameter");
+    if (token === null) throw new Error("missing token hash parameter");
     await loadFontFaces(dependencies.fontFaces ?? []);
     const result = await dependencies.runPreview({
       lua: await dependencies.createLua(),
-      files: createHttpAddonFiles(window.location.origin),
+      files: createHttpAddonFiles(window.location.origin, token),
       measurer: createDomTextMeasurer(defaultFontFamilyFor),
       addon,
       story: query.get("story"),

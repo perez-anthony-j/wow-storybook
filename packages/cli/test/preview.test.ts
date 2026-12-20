@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +17,23 @@ const pngSize = (png: Buffer): { width: number; height: number } => ({
 
 const OVERLAP_LINE =
   "- FixtureTitle (FixturePanel > FixtureTitle) overlaps FixtureSubtitle (FixturePanel > FixtureSubtitle) at 430,440 150x20";
+
+interface Raw {
+  status: number;
+  body: string;
+}
+
+const raw = (url: string, path: string, headers: Record<string, string> = {}): Promise<Raw> =>
+  new Promise((done, fail) => {
+    const { hostname, port } = new URL(url);
+    const req = request({ hostname, port, path, headers: { host: `${hostname}:${port}`, ...headers } }, (response) => {
+      const chunks: Buffer[] = [];
+      response.on("data", (chunk: Buffer) => chunks.push(chunk));
+      response.on("end", () => done({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
+    });
+    req.on("error", fail);
+    req.end();
+  });
 
 let workDir = "";
 let addonsRoot = "";
@@ -35,17 +53,110 @@ describe("addon routes", () => {
     await writeFile(join(addonsRoot, "Fixture", "Fixture.toc"), "## Title: Fixture\n");
     await writeFile(join(addonsRoot, "Fixture", "stories", "a.story.lua"), "");
     const server = await startPreviewServer({ addonsRoot, entry: FAKE_ENTRY });
+    const auth = { "x-preview-token": server.token };
     try {
-      const read = await fetch(`${server.url}/addons/Fixture/Fixture.toc`);
-      expect(await read.text()).toBe("## Title: Fixture\n");
-      const missing = await fetch(`${server.url}/addons/Fixture/none.lua`);
-      expect(missing.status).toBe(404);
-      const list = await fetch(`${server.url}/addons-list?prefix=Fixture`);
-      expect((await list.json()) as string[]).toEqual(["Fixture/Fixture.toc", "Fixture/stories/a.story.lua"]);
-      const escape = await fetch(`${server.url}/addons/..%2Fsecret`);
-      expect(escape.status).toBe(403);
-      const listEscape = await fetch(`${server.url}/addons-list?prefix=..`);
-      expect(listEscape.status).toBe(403);
+      expect(await raw(server.url, "/addons/Fixture/Fixture.toc", auth)).toEqual({ status: 200, body: "## Title: Fixture\n" });
+      expect(await raw(server.url, "/addons/Fixture/none.lua", auth)).toEqual({ status: 404, body: "not found" });
+      expect(await raw(server.url, "/addons-list?prefix=Fixture", auth)).toEqual({
+        status: 200,
+        body: JSON.stringify(["Fixture/Fixture.toc", "Fixture/stories/a.story.lua"]),
+      });
+      expect(await raw(server.url, "/addons/..%2Fsecret", auth)).toEqual({ status: 403, body: "forbidden" });
+      expect(await raw(server.url, "/addons-list?prefix=..", auth)).toEqual({ status: 403, body: "forbidden" });
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("addon route hardening", () => {
+  const forbidden = { status: 403, body: "forbidden" };
+  let outside = "";
+
+  beforeAll(async () => {
+    outside = join(workDir, "outside");
+    await mkdir(outside, { recursive: true });
+    await writeFile(join(outside, "secret.txt"), "secret");
+    await writeFile(join(workDir, "x"), "x");
+    await mkdir(join(addonsRoot, "Sibling"), { recursive: true });
+    await writeFile(join(addonsRoot, "Sibling", "Sibling.toc"), "## Title: Sibling\n");
+    await writeFile(join(addonsRoot, "Fixture", "Fixture.toc"), "## Title: Fixture\n");
+    await symlink(join(outside, "secret.txt"), join(addonsRoot, "Fixture", "link.txt"));
+    await symlink(outside, join(addonsRoot, "Fixture", "linkdir"));
+    await symlink(join(addonsRoot, "Fixture", "Fixture.toc"), join(addonsRoot, "Fixture", "inner.toc"));
+  });
+
+  it.each([
+    ["/addons/../x"],
+    ["/addons/%2e%2e/x"],
+    ["/addons/..%5cx"],
+    ["/addons/%2e%2e%5cx"],
+    ["/addons//etc/passwd"],
+    ["/addons/Fixture/%00"],
+    ["/addons/%E0%A4%A"],
+  ])("refuses %s", async (path) => {
+    const server = await startPreviewServer({ addonsRoot, entry: FAKE_ENTRY });
+    try {
+      expect(await raw(server.url, path, { "x-preview-token": server.token })).toEqual(forbidden);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("refuses symlinks that leave the root and omits them from listings", async () => {
+    const server = await startPreviewServer({ addonsRoot, entry: FAKE_ENTRY });
+    const auth = { "x-preview-token": server.token };
+    try {
+      expect(await raw(server.url, "/addons/Fixture/link.txt", auth)).toEqual(forbidden);
+      expect(await raw(server.url, "/addons/Fixture/linkdir/secret.txt", auth)).toEqual(forbidden);
+      expect(await raw(server.url, "/addons-list?prefix=Fixture/linkdir", auth)).toEqual(forbidden);
+      expect(await raw(server.url, "/addons/Fixture/inner.toc", auth)).toEqual({ status: 200, body: "## Title: Fixture\n" });
+      expect(await raw(server.url, "/addons-list?prefix=Fixture", auth)).toEqual({
+        status: 200,
+        body: JSON.stringify(["Fixture/Fixture.toc", "Fixture/inner.toc", "Fixture/stories/a.story.lua"]),
+      });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("refuses a Host header other than 127.0.0.1 or localhost on the bound port", async () => {
+    const server = await startPreviewServer({ addonsRoot, entry: FAKE_ENTRY });
+    const auth = { "x-preview-token": server.token };
+    const port = new URL(server.url).port;
+    try {
+      expect(await raw(server.url, "/addons/Fixture/Fixture.toc", { ...auth, host: `evil.example:${port}` })).toEqual(forbidden);
+      expect(await raw(server.url, "/addons/Fixture/Fixture.toc", { ...auth, host: "127.0.0.1" })).toEqual(forbidden);
+      expect(await raw(server.url, "/", { host: `evil.example:${port}` })).toEqual(forbidden);
+      expect((await raw(server.url, "/addons/Fixture/Fixture.toc", { ...auth, host: `localhost:${port}` })).status).toBe(200);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("requires the per-run token on both addon routes", async () => {
+    const server = await startPreviewServer({ addonsRoot, entry: FAKE_ENTRY });
+    try {
+      expect(server.token).toMatch(/^[0-9a-f]{64}$/);
+      for (const path of ["/addons/Fixture/Fixture.toc", "/addons-list?prefix=Fixture"]) {
+        expect(await raw(server.url, path)).toEqual(forbidden);
+        expect(await raw(server.url, path, { "x-preview-token": "0".repeat(64) })).toEqual(forbidden);
+        expect(await raw(server.url, path, { "x-preview-token": "short" })).toEqual(forbidden);
+        expect((await raw(server.url, path, { "x-preview-token": server.token })).status).toBe(200);
+      }
+      expect((await raw(server.url, "/")).status).toBe(200);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("serves only the scoped addon directory", async () => {
+    const server = await startPreviewServer({ addonsRoot, scope: "Fixture", entry: FAKE_ENTRY });
+    const auth = { "x-preview-token": server.token };
+    try {
+      expect(await raw(server.url, "/addons/Fixture/Fixture.toc", auth)).toEqual({ status: 200, body: "## Title: Fixture\n" });
+      expect(await raw(server.url, "/addons/Sibling/Sibling.toc", auth)).toEqual(forbidden);
+      expect(await raw(server.url, "/addons-list?prefix=Sibling", auth)).toEqual(forbidden);
     } finally {
       await server.close();
     }
