@@ -125,7 +125,7 @@ export async function startPreviewServer(options: PreviewServerOptions): Promise
     logLevel: "warn",
     configFile: false,
     server: { middlewareMode: true, hmr: false, watch: null, fs: { allow: [WORKSPACE_ROOT] } },
-    optimizeDeps: { noDiscovery: true, include: [] },
+    optimizeDeps: { noDiscovery: true, include: ["wasmoon-lua5.1"] },
   });
   const handle = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     if (!hosts.has(request.headers.host ?? "")) return send(response, 403, FORBIDDEN);

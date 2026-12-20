@@ -212,4 +212,30 @@ describe("preview command", () => {
     expect(lines).toContain("Errors (1):");
     expect(lines).toContain("- attempt to index a nil value at Fixture/Main.lua:7 phase=story");
   }, 120_000);
+
+  it("runs an addon through the real engine in the default page", async () => {
+    const addonDir = join(addonsRoot, "Real");
+    await mkdir(addonDir, { recursive: true });
+    await writeFile(join(addonDir, "Real.toc"), "## Interface: 16001\n## Title: Real\nReal.lua\n");
+    await writeFile(
+      join(addonDir, "Real.lua"),
+      [
+        'local panel = CreateFrame("Frame", "RealPanel", UIParent)',
+        "panel:SetSize(300, 200)",
+        'panel:SetPoint("BOTTOMLEFT", 100, 50)',
+        'local inner = CreateFrame("Frame", "RealInner", panel)',
+        'inner:SetPoint("TOPLEFT", 10, -10)',
+        'inner:SetPoint("BOTTOMRIGHT", -10, 10)',
+        "",
+      ].join("\n"),
+    );
+    const out = join(workDir, "real.png");
+    const result = await runPreviewCommand({ addonDir, out });
+    expect(result.report.errors).toEqual([]);
+    expect(result.exitCode).toBe(0);
+    expect((await readFile(out)).subarray(0, 8)).toEqual(PNG_SIGNATURE);
+    const lines = result.text.split("\n");
+    expect(lines).toContain("  RealPanel Frame 100,50 300x200");
+    expect(lines).toContain("    RealInner Frame 110,60 280x180");
+  }, 120_000);
 });
