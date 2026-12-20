@@ -1,0 +1,6 @@
+## Interface: 16001
+## Title: PreviewRecorder
+## Notes: Records real frame geometry of an addon for layout comparison
+## SavedVariables: PreviewRecorderDB
+
+PreviewRecorder.lua
