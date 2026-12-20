@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FrameNode } from "@wow-storybook/contracts";
-import type { FontSpec } from "../src/fonts.ts";
+import type { FontSpec } from "@wow-storybook/engine";
 import { textStyleFor } from "../src/paint.ts";
 
 function text(overrides: Partial<FrameNode>): FrameNode {

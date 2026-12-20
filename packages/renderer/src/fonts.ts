@@ -1,14 +1,4 @@
-/** The font a FontString renders with, matching the engine's `FontSpec`. */
-export interface FontSpec {
-  readonly path: string;
-  readonly height: number;
-  readonly flags: string;
-}
-
-/** Measures one line of text, matching the engine's `TextMeasurer`. */
-export interface TextMeasurer {
-  measureWidth(text: string, font: FontSpec): number;
-}
+import type { FontSpec, TextMeasurer } from "@wow-storybook/engine";
 
 export interface FontFaceSource {
   family: string;

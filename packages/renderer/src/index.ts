@@ -1,7 +1,7 @@
 export { parseColorEscapes } from "./colorEscapes.ts";
 export type { TextSegment } from "./colorEscapes.ts";
 export { createDomTextMeasurer, defaultFontFamilyFor, loadFontFaces } from "./fonts.ts";
-export type { FontFaceSource, FontSpec, TextMeasurer } from "./fonts.ts";
+export type { FontFaceSource } from "./fonts.ts";
 export { paintOrder, toCssBox } from "./order.ts";
 export type { CssBox } from "./order.ts";
 export { paintSnapshot, textStyleFor } from "./paint.ts";

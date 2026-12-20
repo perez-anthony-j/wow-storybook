@@ -1,6 +1,7 @@
 import type { AddonFiles, LuaRuntime, PreviewResult } from "@wow-storybook/contracts";
 import { createDomTextMeasurer, defaultFontFamilyFor, loadFontFaces } from "./fonts.ts";
-import type { FontFaceSource, TextMeasurer } from "./fonts.ts";
+import type { TextMeasurer } from "@wow-storybook/engine";
+import type { FontFaceSource } from "./fonts.ts";
 import { paintSnapshot } from "./paint.ts";
 import type { PaintOptions } from "./paint.ts";
 

@@ -1,7 +1,7 @@
 import type { Color, FrameNode, FrameSnapshot } from "@wow-storybook/contracts";
 import { parseColorEscapes } from "./colorEscapes.ts";
 import { defaultFontFamilyFor } from "./fonts.ts";
-import type { FontSpec } from "./fonts.ts";
+import type { FontSpec } from "@wow-storybook/engine";
 import { paintOrder, toCssBox } from "./order.ts";
 import type { CssBox } from "./order.ts";
 
