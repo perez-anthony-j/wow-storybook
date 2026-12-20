@@ -3,9 +3,17 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
+  "exports": {
+    ".": "./src/index.ts"
+  },
   "dependencies": {
     "@wow-storybook/contracts": "workspace:*",
-    "@wow-storybook/report": "workspace:*"
+    "@wow-storybook/renderer": "workspace:*",
+    "@wow-storybook/report": "workspace:*",
+    "playwright": "^1.66.1",
+    "vite": "^8.4.4"
+  },
+  "bin": {
+    "wow-storybook": "./src/main.ts"
   }
 }
