@@ -8,6 +8,18 @@ describe("parseListfile", () => {
     expect(names.get(803927)).toBe("fonts/x.ttf");
     expect(names.size).toBe(2);
   });
+
+  it.each([
+    "interface/addons/blizzard_x/../../../../escape.lua",
+    "../escape.lua",
+    "interface/./a.lua",
+    "/etc/escape.lua",
+    "c:/escape.lua",
+    "interface\\..\\..\\escape.lua",
+    "fonts/..",
+  ])("drops %s, which would resolve outside the output directory", (name) => {
+    expect(parseListfile(`7;${name}\n8;interface/a.lua\n`)).toEqual(new Map([[8, "interface/a.lua"]]));
+  });
 });
 
 describe("isInterfaceCode", () => {

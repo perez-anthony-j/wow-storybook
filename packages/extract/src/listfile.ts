@@ -13,6 +13,7 @@ const INTERFACE_CODE_ROOTS = [
 const INTERFACE_CODE_EXTENSIONS = /\.(lua|xml|toc)$/;
 const FONT_FILE = /^fonts\/[^/]+\.(ttf|otf)$/;
 const TEXTURE_FILE = /\.blp$/;
+const ESCAPING_PATH = /(^|\/)\.\.?(\/|$)|^\/|\\|:/;
 
 export function parseListfile(text: string): Map<number, string> {
   const names = new Map<number, string>();
@@ -24,8 +25,10 @@ export function parseListfile(text: string): Map<number, string> {
     }
     const separator = text.indexOf(";", start);
     if (separator !== -1 && separator < end) {
-      const id = Number(text.slice(start, separator));
-      names.set(id, text.slice(separator + 1, end).trim());
+      const name = text.slice(separator + 1, end).trim();
+      if (!ESCAPING_PATH.test(name)) {
+        names.set(Number(text.slice(start, separator)), name);
+      }
     }
     start = end + 1;
   }
