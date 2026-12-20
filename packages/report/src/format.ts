@@ -1,13 +1,26 @@
 import type { FrameNode, LayoutReport, LuaErrorRecord, Rect } from "@wow-storybook/contracts";
+import { clippedDescendantCounts } from "./analysis.ts";
+
+const MAX_LABEL_TEXT = 40;
+const WOW_ESCAPE = /\|(?:c[0-9a-fA-F]{8}|r|n|\||H[^|]*\|h|h|T[^|]*\|t|A[^|]*\|a)/g;
 
 const round = (value: number): number => Math.round(value * 100) / 100;
 
 const formatRect = (rect: Rect): string =>
   `${round(rect.left)},${round(rect.bottom)} ${round(rect.width)}x${round(rect.height)}`;
 
+function plainText(text: string): string {
+  const stripped = text
+    .replace(WOW_ESCAPE, (escape) => (escape === "|n" ? " " : escape === "||" ? "|" : ""))
+    .replace(/\s+/g, " ")
+    .trim();
+  return stripped.length > MAX_LABEL_TEXT ? `${stripped.slice(0, MAX_LABEL_TEXT - 1)}…` : stripped;
+}
+
 function label(node: FrameNode): string {
   if (node.name !== null) return node.name;
-  if (node.text !== null && node.text !== "") return `${node.objectType} "${node.text}"`;
+  const text = node.text === null ? "" : plainText(node.text);
+  if (text !== "") return `${node.objectType} "${text}"`;
   return `${node.objectType}#${node.id}`;
 }
 
@@ -27,6 +40,7 @@ export function formatReport(report: LayoutReport): string {
     children.set(node.parentId, siblings);
   }
   const unresolved = new Set(report.unresolved);
+  const clippedCounts = clippedDescendantCounts(report.snapshot);
 
   const describe = (id: number): string => {
     const names: string[] = [];
@@ -38,6 +52,14 @@ export function formatReport(report: LayoutReport): string {
 
   const countSubtree = (node: FrameNode): number =>
     1 + (children.get(node.id) ?? []).reduce((sum, child) => sum + countSubtree(child), 0);
+
+  const countUnresolvedBelow = (node: FrameNode): number =>
+    (children.get(node.id) ?? []).reduce(
+      (sum, child) => sum + (child.visible && child.rect === null ? 1 : 0) + countUnresolvedBelow(child),
+      0,
+    );
+
+  const plural = (count: number): string => `${count} ${count === 1 ? "descendant" : "descendants"}`;
 
   const lines: string[] = [`Layout report: ${report.addon} / ${report.story}`];
   if (report.clientBuild !== null) lines.push(`Client build: ${report.clientBuild}`);
@@ -54,7 +76,9 @@ export function formatReport(report: LayoutReport): string {
   for (const entry of report.clipped) {
     const by = entry.clippedBy === null ? "the screen edge" : describe(entry.clippedBy);
     const remaining = entry.visibleRect === null ? "nothing visible" : `visible ${formatRect(entry.visibleRect)}`;
-    lines.push(`- ${describe(entry.node)} clipped by ${by}, ${remaining}`);
+    const affected = clippedCounts.get(entry.node) ?? 0;
+    const tail = affected === 0 ? "" : `, ${plural(affected)} clipped the same way`;
+    lines.push(`- ${describe(entry.node)} clipped by ${by}, ${remaining}${tail}`);
   }
 
   lines.push("", `Frame tree (${report.snapshot.nodes.length} nodes, ${report.unresolved.length} unresolved):`);
@@ -65,7 +89,8 @@ export function formatReport(report: LayoutReport): string {
       return;
     }
     const rect = node.rect === null ? "no rect" : formatRect(node.rect);
-    const marker = unresolved.has(node.id) ? " [unresolved]" : "";
+    const below = unresolved.has(node.id) ? countUnresolvedBelow(node) : 0;
+    const marker = !unresolved.has(node.id) ? "" : below === 0 ? " [unresolved]" : ` [unresolved, ${plural(below)} also without a rect]`;
     lines.push(`${indent}${label(node)} ${node.objectType} ${rect}${marker}`);
     for (const child of children.get(node.id) ?? []) walk(child, depth + 1);
   };
