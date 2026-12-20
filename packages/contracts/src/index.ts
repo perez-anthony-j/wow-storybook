@@ -76,7 +76,10 @@ export type LineGeometry = z.infer<typeof LineGeometrySchema>;
  * be shown. `objectType` is the client's `GetObjectType()` value. `alpha` is
  * the effective alpha, already multiplied through the ancestors. A texture
  * has at most one of `texture` (file path), `atlas` (atlas name) and
- * `colorTexture` (solid colour). `texCoords` is the eight-value form in the
+ * `colorTexture` (solid colour). For a FontString, `font` and `fontFlags` are
+ * the path and flags given to `SetFont`, and `stringWidth` and `stringHeight`
+ * are the size of the rendered text in screen UI units, which can be smaller
+ * than `rect`. `texCoords` is the eight-value form in the
  * order upper-left, lower-left, upper-right, lower-right, each as x then y.
  */
 export const FrameNodeSchema = z.object({
@@ -98,7 +101,11 @@ export const FrameNodeSchema = z.object({
   mouseEnabled: z.boolean(),
   text: z.string().nullable(),
   textColor: ColorSchema.nullable(),
+  font: z.string().nullable(),
   fontHeight: z.number().nullable(),
+  fontFlags: z.string().nullable(),
+  stringWidth: z.number().nullable(),
+  stringHeight: z.number().nullable(),
   justifyH: z.enum(["LEFT", "CENTER", "RIGHT"]).nullable(),
   justifyV: z.enum(["TOP", "MIDDLE", "BOTTOM"]).nullable(),
   texture: z.string().nullable(),
