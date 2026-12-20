@@ -1,0 +1,101 @@
+import type { LuaCallResult, LuaErrorRecord, LuaFunctionRef, LuaRuntime, LuaValue } from "@wow-storybook/contracts";
+
+export type Phase = LuaErrorRecord["phase"];
+type LuaError = NonNullable<LuaCallResult["error"]>;
+
+const POSITION = /^(.+?):(\d+): /s;
+const NIL_ACCESS = /attempt to (call|index) (global|field|method|local|upvalue) '([^']+)' \(a nil value\)/;
+const TRACEBACK_LINE = /^\s*(.+?):(\d+):/;
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Every Lua error of one preview run, tagged with the phase that was running.
+ * Errors that name no failing call get one from Lua's own message about a nil
+ * value: the global, method or field name, with a field qualified by the
+ * dotted path in front of it on the failing source line when that path
+ * starts at a global table.
+ */
+export class ErrorLog {
+  readonly records: LuaErrorRecord[] = [];
+  private readonly lua: LuaRuntime;
+  private readonly sources = new Map<string, string>();
+  private current: Phase = "load";
+
+  constructor(lua: LuaRuntime) {
+    this.lua = lua;
+  }
+
+  get phase(): Phase {
+    return this.current;
+  }
+
+  run(phase: Phase, source: string, chunkName: string, args: LuaValue[] = []): LuaCallResult {
+    this.sources.set(chunkName, source);
+    return this.during(phase, () => this.lua.run(source, chunkName, args));
+  }
+
+  call(phase: Phase, fn: LuaFunctionRef, args: LuaValue[]): LuaCallResult {
+    return this.during(phase, () => this.lua.call(fn, args));
+  }
+
+  record(error: LuaError, phase: Phase = this.current): void {
+    this.records.push({ ...error, call: error.call ?? this.missingName(error), phase });
+  }
+
+  /** Records `message` raised from Lua with traceback `stack`, taking file and line from the message. */
+  recordMessage(message: string, stack: string | null): void {
+    const match = POSITION.exec(message);
+    const file = match === null ? null : this.resolveFile(match[1] ?? "");
+    this.record({ message, file, line: match === null ? null : Number(match[2]), call: null, stack });
+  }
+
+  /** Records `message` at the first frame of `stack`, a traceback from `debugstack`. */
+  recordAt(message: string, call: string, stack: string): void {
+    const match = TRACEBACK_LINE.exec(stack);
+    if (match === null) {
+      this.record({ message, file: null, line: null, call, stack });
+      return;
+    }
+    const file = this.resolveFile(match[1] ?? "");
+    this.record({ message: `${file}:${match[2]}: ${message}`, file, line: Number(match[2]), call, stack });
+  }
+
+  private during(phase: Phase, action: () => LuaCallResult): LuaCallResult {
+    const previous = this.current;
+    this.current = phase;
+    const result = action();
+    this.current = previous;
+    if (result.error !== null) this.record(result.error, phase);
+    return result;
+  }
+
+  private resolveFile(file: string): string {
+    if (!file.startsWith("...")) return file;
+    const tail = file.slice(3);
+    for (const name of this.sources.keys()) if (name.endsWith(tail)) return name;
+    return file;
+  }
+
+  private missingName(error: LuaError): string | null {
+    const match = NIL_ACCESS.exec(error.message);
+    if (match === null) return null;
+    const [, , kind, name = ""] = match;
+    if (kind !== "field") return name;
+    const prefix = this.fieldPrefix(error, name);
+    return prefix === null ? name : `${prefix}.${name}`;
+  }
+
+  private fieldPrefix(error: LuaError, name: string): string | null {
+    if (error.file === null || error.line === null) return null;
+    const line = this.sources.get(error.file)?.split(/\r?\n/)[error.line - 1];
+    if (line === undefined) return null;
+    const pattern = new RegExp(`(?<![\\w.:])([A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*)\\s*\\.\\s*${escapeRegExp(name)}\\b`);
+    const path = pattern.exec(line)?.[1];
+    if (path === undefined) return null;
+    const root = this.lua.getGlobal(path.split(".")[0] ?? "");
+    return root !== null && typeof root === "object" && root.kind === "table" ? path : null;
+  }
+}
