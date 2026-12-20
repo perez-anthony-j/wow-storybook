@@ -1,0 +1,5 @@
+node_modules/
+dist/
+client-data/
+*.tsbuildinfo
+.DS_Store
