@@ -5,6 +5,7 @@
     { "path": "packages/engine" },
     { "path": "packages/report" },
     { "path": "packages/renderer" },
-    { "path": "packages/cli" }
+    { "path": "packages/cli" },
+    { "path": "packages/extract" }
   ]
 }
