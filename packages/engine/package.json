@@ -1,0 +1,13 @@
+{
+  "name": "@wow-storybook/engine",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@wow-storybook/contracts": "workspace:*",
+    "wasmoon-lua5.1": "^1.18.13"
+  }
+}
