@@ -1,0 +1,851 @@
+import {
+  AnchorPointSchema,
+  DrawLayerSchema,
+  type AnchorPoint,
+  type Color,
+  type DrawLayer,
+  type FrameNode,
+} from "@wow-storybook/contracts";
+import { checkEnum, checkNumber, luaTruthy, optionalNumber, optionalString } from "./args.ts";
+import { WidgetError } from "./errors.ts";
+import type { Frame } from "./frame.ts";
+import type { FrameSystem } from "./system.ts";
+import { layoutText, type FontSpec, type TextLayout } from "./text.ts";
+
+/** One stored `SetPoint`. `relativeTo` null means the screen. */
+export interface Anchor {
+  readonly point: AnchorPoint;
+  readonly relativeTo: Region | null;
+  readonly relativePoint: AnchorPoint;
+  readonly x: number;
+  readonly y: number;
+}
+
+/** A rectangle in screen UI units, origin bottom-left. */
+export interface ScreenRect {
+  readonly left: number;
+  readonly bottom: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export type PointResult = [point: AnchorPoint, relativeTo: Region | null, relativePoint: AnchorPoint, x: number, y: number];
+export type RectResult = [left: number, bottom: number, width: number, height: number];
+export type ColorResult = [r: number, g: number, b: number, a: number];
+
+/** `type` is `GetObjectType()`; `chain` is every name `IsObjectType` accepts. */
+export interface ObjectTypes {
+  readonly type: string;
+  readonly chain: readonly string[];
+}
+
+export function objectTypes(parent: ObjectTypes | null, type: string): ObjectTypes {
+  return { type, chain: [...(parent?.chain ?? []), type] };
+}
+
+export const SCRIPT_REGION_TYPES = objectTypes(objectTypes(objectTypes(null, "Object"), "ScriptObject"), "ScriptRegion");
+const LAYERED_REGION_TYPES = objectTypes(objectTypes(SCRIPT_REGION_TYPES, "Region"), "LayeredRegion");
+const TEXTURE_BASE_TYPES = objectTypes(LAYERED_REGION_TYPES, "TextureBase");
+const TEXTURE_TYPES = objectTypes(TEXTURE_BASE_TYPES, "Texture");
+const MASK_TEXTURE_TYPES = objectTypes(TEXTURE_BASE_TYPES, "MaskTexture");
+const LINE_TYPES = objectTypes(TEXTURE_BASE_TYPES, "Line");
+const FONT_STRING_TYPES = objectTypes(objectTypes(LAYERED_REGION_TYPES, "FontInstance"), "FontString");
+
+const POINT_FACTORS: Record<AnchorPoint, readonly [number, number]> = {
+  TOPLEFT: [0, 1],
+  TOP: [0.5, 1],
+  TOPRIGHT: [1, 1],
+  LEFT: [0, 0.5],
+  CENTER: [0.5, 0.5],
+  RIGHT: [1, 0.5],
+  BOTTOMLEFT: [0, 0],
+  BOTTOM: [0.5, 0],
+  BOTTOMRIGHT: [1, 0],
+};
+
+const WHITE: Color = { r: 1, g: 1, b: 1, a: 1 };
+
+interface AxisEntry {
+  readonly factor: number;
+  readonly position: number;
+}
+
+interface Span {
+  readonly start: number;
+  readonly size: number;
+}
+
+function solveAxis(lo: AxisEntry, hi: AxisEntry, intrinsic: () => number): Span {
+  const size = lo.factor === hi.factor ? intrinsic() : (hi.position - lo.position) / (hi.factor - lo.factor);
+  return { start: lo.position - lo.factor * size, size };
+}
+
+function pointPosition(rect: ScreenRect, point: AnchorPoint): [number, number] {
+  const [fx, fy] = POINT_FACTORS[point];
+  return [rect.left + fx * rect.width, rect.bottom + fy * rect.height];
+}
+
+function checkColor(args: readonly unknown[], usage: string): Color {
+  return {
+    r: checkNumber(args[0], usage),
+    g: checkNumber(args[1], usage),
+    b: checkNumber(args[2], usage),
+    a: optionalNumber(args[3], 1, usage),
+  };
+}
+
+function colorResult(color: Color): ColorResult {
+  return [color.r, color.g, color.b, color.a];
+}
+
+export function checkDrawLayer(layer: unknown, subLevel: unknown, usage: string): [DrawLayer, number] {
+  const drawLayer = layer === undefined || layer === null ? "ARTWORK" : checkEnum(layer, DrawLayerSchema.options, usage);
+  const level = Math.trunc(optionalNumber(subLevel, 0, usage));
+  if (level < -8 || level > 7) throw new WidgetError(usage);
+  return [drawLayer, level];
+}
+
+/**
+ * Anything with a rectangle: frames and the regions they own. Method names
+ * match the client's widget API so the Lua binding maps each call onto one
+ * method. Arguments that arrive from Lua are typed `unknown` and validated
+ * the way the client does, throwing `WidgetError`.
+ */
+export abstract class Region {
+  readonly id: number;
+  protected readonly system: FrameSystem;
+  protected parentFrame: Frame | null;
+  private readonly name: string | null;
+  protected anchors: Anchor[] = [];
+  protected explicitWidth = 0;
+  protected explicitHeight = 0;
+  private scale = 1;
+  private shown = true;
+  private alpha = 1;
+  private cacheVersion = -1;
+  private cachedRect: ScreenRect | null = null;
+
+  constructor(system: FrameSystem, name: string | null, parent: Frame | null) {
+    this.system = system;
+    this.parentFrame = parent;
+    this.name = name;
+    this.id = system.register(this, name);
+  }
+
+  protected abstract objectTypes(): ObjectTypes;
+
+  /** This region as a Frame, or null when it is not one. */
+  asFrame(): Frame | null {
+    return null;
+  }
+
+  protected label(): string {
+    return this.name ?? "<unnamed>";
+  }
+
+  GetName(): string | null {
+    return this.name;
+  }
+
+  GetObjectType(): string {
+    return this.objectTypes().type;
+  }
+
+  IsObjectType(type: unknown): boolean {
+    if (typeof type !== "string") return false;
+    const wanted = type.toLowerCase();
+    return this.objectTypes().chain.some((candidate) => candidate.toLowerCase() === wanted);
+  }
+
+  GetParent(): Frame | null {
+    return this.parentFrame;
+  }
+
+  private checkPoint(value: unknown, method: string): AnchorPoint {
+    return checkEnum(value, AnchorPointSchema.options, `${this.label()}:${method}(): Invalid region point ${String(value)}`);
+  }
+
+  protected resolveRelative(value: unknown, method: string): Region | null {
+    if (value === undefined || value === null) return this.parentFrame;
+    if (value instanceof Region) return value;
+    if (typeof value === "string") {
+      const found = this.system.findByName(value);
+      if (found === undefined) throw new WidgetError(`${this.label()}:${method}(): Couldn't find region named '${value}'`);
+      return found;
+    }
+    throw new WidgetError(`${this.label()}:${method}(): Wrong object type for relativeTo`);
+  }
+
+  protected anchorTargets(): Region[] {
+    return this.anchors.flatMap((anchor) => (anchor.relativeTo === null ? [] : [anchor.relativeTo]));
+  }
+
+  private dependsOn(region: Region): boolean {
+    const seen = new Set<Region>([this]);
+    const pending: Region[] = [this];
+    for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
+      for (const target of current.anchorTargets()) {
+        if (target === region) return true;
+        if (!seen.has(target)) {
+          seen.add(target);
+          pending.push(target);
+        }
+      }
+    }
+    return false;
+  }
+
+  protected checkAnchorTarget(method: string, target: Region | null): void {
+    const fail = (reason: string) =>
+      new WidgetError(`Action[${method}] failed because[${reason}]: attempted from: ${this.label()}:${method}.`);
+    if (target === this) throw fail("Cannot anchor to itself");
+    if (target !== null && target.dependsOn(this)) throw fail("Cannot anchor to a region dependent on it");
+  }
+
+  /**
+   * Accepts `(point)`, `(point, x, y)`, `(point, relativeTo)`,
+   * `(point, relativeTo, x, y)`, `(point, relativeTo, relativePoint)` and
+   * `(point, relativeTo, relativePoint, x, y)`. `relativeTo` may be a region,
+   * a global name, or nil for the parent.
+   */
+  SetPoint(...args: unknown[]): void {
+    const point = this.checkPoint(args[0], "SetPoint");
+    let relativeTo: Region | null = this.parentFrame;
+    let relativePoint = point;
+    let rest = args.slice(1);
+    if (rest.length > 0 && typeof rest[0] !== "number") {
+      relativeTo = this.resolveRelative(rest[0], "SetPoint");
+      rest = rest.slice(1);
+      if (typeof rest[0] === "string") {
+        relativePoint = this.checkPoint(rest[0], "SetPoint");
+        rest = rest.slice(1);
+      }
+    }
+    const usage = `Usage: ${this.label()}:SetPoint(point [, relativeTo [, relativePoint]] [, offsetX, offsetY])`;
+    const anchor: Anchor = {
+      point,
+      relativeTo,
+      relativePoint,
+      x: optionalNumber(rest[0], 0, usage),
+      y: optionalNumber(rest[1], 0, usage),
+    };
+    this.checkAnchorTarget("SetPoint", relativeTo);
+    const index = this.anchors.findIndex((existing) => existing.point === point);
+    if (index === -1) this.anchors.push(anchor);
+    else this.anchors[index] = anchor;
+    this.system.invalidate();
+  }
+
+  SetAllPoints(relativeTo?: unknown): void {
+    const target = this.resolveRelative(relativeTo, "SetAllPoints");
+    this.checkAnchorTarget("SetAllPoints", target);
+    this.anchors = [
+      { point: "TOPLEFT", relativeTo: target, relativePoint: "TOPLEFT", x: 0, y: 0 },
+      { point: "BOTTOMRIGHT", relativeTo: target, relativePoint: "BOTTOMRIGHT", x: 0, y: 0 },
+    ];
+    this.system.invalidate();
+  }
+
+  ClearAllPoints(): void {
+    this.anchors = [];
+    this.system.invalidate();
+  }
+
+  ClearPoint(point: unknown): void {
+    const name = this.checkPoint(point, "ClearPoint");
+    this.anchors = this.anchors.filter((anchor) => anchor.point !== name);
+    this.system.invalidate();
+  }
+
+  GetNumPoints(): number {
+    return this.anchors.length;
+  }
+
+  /** 1-based, in the order the points were first set. */
+  GetPoint(index = 1): PointResult | null {
+    const anchor = this.anchors[index - 1];
+    if (anchor === undefined) return null;
+    return [anchor.point, anchor.relativeTo, anchor.relativePoint, anchor.x, anchor.y];
+  }
+
+  SetWidth(width: unknown): void {
+    this.explicitWidth = checkNumber(width, `Usage: ${this.label()}:SetWidth(width)`);
+    this.system.invalidate();
+  }
+
+  SetHeight(height: unknown): void {
+    this.explicitHeight = checkNumber(height, `Usage: ${this.label()}:SetHeight(height)`);
+    this.system.invalidate();
+  }
+
+  SetSize(width: unknown, height: unknown): void {
+    const usage = `Usage: ${this.label()}:SetSize(width, height)`;
+    const w = checkNumber(width, usage);
+    const h = checkNumber(height, usage);
+    this.explicitWidth = w;
+    this.explicitHeight = h;
+    this.system.invalidate();
+  }
+
+  protected intrinsicWidth(): number {
+    return this.explicitWidth;
+  }
+
+  protected intrinsicHeight(_width: number): number {
+    return this.explicitHeight;
+  }
+
+  GetWidth(): number {
+    const rect = this.screenRect();
+    return rect === null ? this.intrinsicWidth() : rect.width / this.GetEffectiveScale();
+  }
+
+  GetHeight(): number {
+    const rect = this.screenRect();
+    return rect === null ? this.intrinsicHeight(this.intrinsicWidth()) : rect.height / this.GetEffectiveScale();
+  }
+
+  GetSize(): [width: number, height: number] {
+    return [this.GetWidth(), this.GetHeight()];
+  }
+
+  GetRect(): RectResult | null {
+    const rect = this.screenRect();
+    if (rect === null) return null;
+    const scale = this.GetEffectiveScale();
+    return [rect.left / scale, rect.bottom / scale, rect.width / scale, rect.height / scale];
+  }
+
+  GetLeft(): number | null {
+    const rect = this.GetRect();
+    return rect === null ? null : rect[0];
+  }
+
+  GetBottom(): number | null {
+    const rect = this.GetRect();
+    return rect === null ? null : rect[1];
+  }
+
+  GetRight(): number | null {
+    const rect = this.GetRect();
+    return rect === null ? null : rect[0] + rect[2];
+  }
+
+  GetTop(): number | null {
+    const rect = this.GetRect();
+    return rect === null ? null : rect[1] + rect[3];
+  }
+
+  GetCenter(): [x: number, y: number] | null {
+    const rect = this.GetRect();
+    return rect === null ? null : [rect[0] + rect[2] / 2, rect[1] + rect[3] / 2];
+  }
+
+  SetScale(scale: unknown): void {
+    const value = checkNumber(scale, `Usage: ${this.label()}:SetScale(scale)`);
+    if (value <= 0) throw new WidgetError(`${this.label()}:SetScale(): Scale must be > 0`);
+    this.scale = value;
+    this.system.invalidate();
+  }
+
+  GetScale(): number {
+    return this.scale;
+  }
+
+  GetEffectiveScale(): number {
+    return this.scale * (this.parentFrame?.GetEffectiveScale() ?? 1);
+  }
+
+  Show(): void {
+    this.shown = true;
+  }
+
+  Hide(): void {
+    this.shown = false;
+  }
+
+  SetShown(shown: unknown): void {
+    this.shown = luaTruthy(shown);
+  }
+
+  IsShown(): boolean {
+    return this.shown;
+  }
+
+  IsVisible(): boolean {
+    return this.shown && (this.parentFrame?.IsVisible() ?? true);
+  }
+
+  SetAlpha(alpha: unknown): void {
+    const value = checkNumber(alpha, `Usage: ${this.label()}:SetAlpha(alpha)`);
+    this.alpha = Math.min(1, Math.max(0, value));
+  }
+
+  GetAlpha(): number {
+    return this.alpha;
+  }
+
+  GetEffectiveAlpha(): number {
+    return this.alpha * (this.parentFrame?.GetEffectiveAlpha() ?? 1);
+  }
+
+  /** The solved rectangle in screen units, or null when it does not resolve. */
+  screenRect(): ScreenRect | null {
+    if (this.cacheVersion !== this.system.version) {
+      this.cachedRect = this.solve();
+      this.cacheVersion = this.system.version;
+    }
+    return this.cachedRect;
+  }
+
+  protected targetRect(relativeTo: Region | null): ScreenRect | null {
+    return relativeTo === null ? this.system.screenRect() : relativeTo.screenRect();
+  }
+
+  private anchorEntries(anchor: Anchor, scale: number): { x: AxisEntry; y: AxisEntry } | null {
+    const target = this.targetRect(anchor.relativeTo);
+    if (target === null) return null;
+    const [tx, ty] = pointPosition(target, anchor.relativePoint);
+    const [fx, fy] = POINT_FACTORS[anchor.point];
+    return {
+      x: { factor: fx, position: tx + anchor.x * scale },
+      y: { factor: fy, position: ty + anchor.y * scale },
+    };
+  }
+
+  protected solve(): ScreenRect | null {
+    const [first, ...rest] = this.anchors;
+    if (first === undefined) return null;
+    const scale = this.GetEffectiveScale();
+    const initial = this.anchorEntries(first, scale);
+    if (initial === null) return null;
+    let [xLo, xHi, yLo, yHi] = [initial.x, initial.x, initial.y, initial.y];
+    for (const anchor of rest) {
+      const entries = this.anchorEntries(anchor, scale);
+      if (entries === null) return null;
+      if (entries.x.factor < xLo.factor) xLo = entries.x;
+      if (entries.x.factor > xHi.factor) xHi = entries.x;
+      if (entries.y.factor < yLo.factor) yLo = entries.y;
+      if (entries.y.factor > yHi.factor) yHi = entries.y;
+    }
+    const horizontal = solveAxis(xLo, xHi, () => this.intrinsicWidth() * scale);
+    const vertical = solveAxis(yLo, yHi, () => this.intrinsicHeight(horizontal.size / scale) * scale);
+    return { left: horizontal.start, bottom: vertical.start, width: horizontal.size, height: vertical.size };
+  }
+
+  /** This object as a snapshot node. */
+  snapshotNode(): FrameNode {
+    const rect = this.screenRect();
+    return {
+      id: this.id,
+      name: this.name,
+      objectType: this.GetObjectType(),
+      parentId: this.parentFrame?.id ?? null,
+      rect: rect === null ? null : { ...rect },
+      anchors: this.anchors.map((anchor) => ({
+        point: anchor.point,
+        relativeTo: anchor.relativeTo?.id ?? null,
+        relativePoint: anchor.relativePoint,
+        x: anchor.x,
+        y: anchor.y,
+      })),
+      shown: this.shown,
+      visible: this.IsVisible(),
+      alpha: this.GetEffectiveAlpha(),
+      effectiveScale: this.GetEffectiveScale(),
+      strata: null,
+      level: null,
+      drawLayer: null,
+      subLevel: null,
+      clipsChildren: false,
+      mouseEnabled: false,
+      text: null,
+      textColor: null,
+      fontHeight: null,
+      justifyH: null,
+      justifyV: null,
+      texture: null,
+      atlas: null,
+      colorTexture: null,
+      texCoords: null,
+      vertexColor: null,
+      line: null,
+    };
+  }
+}
+
+/** Textures, lines, masks and fontstrings: regions drawn inside a frame. */
+export abstract class LayeredRegion extends Region {
+  declare protected parentFrame: Frame;
+  private drawLayer: DrawLayer;
+  private subLevel: number;
+  private vertexColor: Color = WHITE;
+
+  constructor(system: FrameSystem, name: string | null, parent: Frame, drawLayer: DrawLayer, subLevel: number) {
+    super(system, name, parent);
+    this.drawLayer = drawLayer;
+    this.subLevel = subLevel;
+    parent.attachRegion(this);
+  }
+
+  override GetParent(): Frame {
+    return this.parentFrame;
+  }
+
+  SetParent(parent: unknown): void {
+    const frame = this.system.resolveFrame(parent);
+    if (frame === null) throw new WidgetError(`Usage: ${this.label()}:SetParent(parent)`);
+    this.parentFrame.detachRegion(this);
+    this.parentFrame = frame;
+    frame.attachRegion(this);
+    this.system.invalidate();
+  }
+
+  SetDrawLayer(layer: unknown, subLevel?: unknown): void {
+    [this.drawLayer, this.subLevel] = checkDrawLayer(layer, subLevel, `Usage: ${this.label()}:SetDrawLayer(layer [, sublevel])`);
+  }
+
+  GetDrawLayer(): [layer: DrawLayer, subLevel: number] {
+    return [this.drawLayer, this.subLevel];
+  }
+
+  SetVertexColor(...args: unknown[]): void {
+    this.vertexColor = checkColor(args, `Usage: ${this.label()}:SetVertexColor(r, g, b [, a])`);
+  }
+
+  GetVertexColor(): ColorResult {
+    return colorResult(this.vertexColor);
+  }
+
+  override snapshotNode(): FrameNode {
+    return {
+      ...super.snapshotNode(),
+      drawLayer: this.drawLayer,
+      subLevel: this.subLevel,
+      vertexColor: { ...this.vertexColor },
+    };
+  }
+}
+
+type TexCoords = [number, number, number, number, number, number, number, number];
+
+export abstract class TextureBase extends LayeredRegion {
+  private file: string | number | null = null;
+  private atlas: string | null = null;
+  private color: Color | null = null;
+  private texCoords: TexCoords = [0, 0, 0, 1, 1, 0, 1, 1];
+
+  SetTexture(file: unknown): void {
+    if (file !== undefined && file !== null && typeof file !== "string" && typeof file !== "number") {
+      throw new WidgetError(`Usage: ${this.label()}:SetTexture(file)`);
+    }
+    this.file = file ?? null;
+    this.atlas = null;
+    this.color = null;
+  }
+
+  GetTexture(): string | number | null {
+    return this.file;
+  }
+
+  SetAtlas(atlas: unknown): void {
+    if (typeof atlas !== "string") throw new WidgetError(`Usage: ${this.label()}:SetAtlas(atlas)`);
+    this.atlas = atlas;
+    this.file = null;
+    this.color = null;
+  }
+
+  GetAtlas(): string | null {
+    return this.atlas;
+  }
+
+  SetColorTexture(...args: unknown[]): void {
+    this.color = checkColor(args, `Usage: ${this.label()}:SetColorTexture(r, g, b [, a])`);
+    this.file = null;
+    this.atlas = null;
+  }
+
+  /** `(left, right, top, bottom)` or the eight corner coordinates `ULx, ULy, LLx, LLy, URx, URy, LRx, LRy`. */
+  SetTexCoord(...args: unknown[]): void {
+    const usage = `Usage: ${this.label()}:SetTexCoord(left, right, top, bottom)`;
+    const n = (index: number) => checkNumber(args[index], usage);
+    if (args.length >= 8) {
+      this.texCoords = [n(0), n(1), n(2), n(3), n(4), n(5), n(6), n(7)];
+      return;
+    }
+    const [left, right, top, bottom] = [n(0), n(1), n(2), n(3)];
+    this.texCoords = [left, top, left, bottom, right, top, right, bottom];
+  }
+
+  GetTexCoord(): TexCoords {
+    return [...this.texCoords];
+  }
+
+  override snapshotNode(): FrameNode {
+    return {
+      ...super.snapshotNode(),
+      texture: this.file === null ? null : String(this.file),
+      atlas: this.atlas,
+      colorTexture: this.color === null ? null : { ...this.color },
+      texCoords: [...this.texCoords],
+    };
+  }
+}
+
+export class Texture extends TextureBase {
+  protected objectTypes(): ObjectTypes {
+    return TEXTURE_TYPES;
+  }
+}
+
+export class MaskTexture extends TextureBase {
+  protected objectTypes(): ObjectTypes {
+    return MASK_TEXTURE_TYPES;
+  }
+}
+
+interface Endpoint {
+  readonly relativePoint: AnchorPoint;
+  readonly relativeTo: Region | null;
+  readonly x: number;
+  readonly y: number;
+}
+
+export type EndpointResult = [relativePoint: AnchorPoint, relativeTo: Region | null, x: number, y: number];
+
+/** A line between two anchored endpoints; its rect is their bounding box. */
+export class Line extends TextureBase {
+  private start: Endpoint | null = null;
+  private end: Endpoint | null = null;
+  private thickness = 1;
+
+  protected objectTypes(): ObjectTypes {
+    return LINE_TYPES;
+  }
+
+  private parseEndpoint(method: string, args: readonly unknown[]): Endpoint {
+    const relativePoint = checkEnum(args[0], AnchorPointSchema.options, `${this.label()}:${method}(): Invalid region point ${String(args[0])}`);
+    let rest = args.slice(1);
+    let relativeTo: Region | null = this.parentFrame;
+    if (rest.length > 0 && typeof rest[0] !== "number") {
+      relativeTo = this.resolveRelative(rest[0], method);
+      rest = rest.slice(1);
+    }
+    const usage = `Usage: ${this.label()}:${method}(relativePoint, relativeTo [, offsetX, offsetY])`;
+    this.checkAnchorTarget(method, relativeTo);
+    return { relativePoint, relativeTo, x: optionalNumber(rest[0], 0, usage), y: optionalNumber(rest[1], 0, usage) };
+  }
+
+  SetStartPoint(...args: unknown[]): void {
+    this.start = this.parseEndpoint("SetStartPoint", args);
+    this.system.invalidate();
+  }
+
+  SetEndPoint(...args: unknown[]): void {
+    this.end = this.parseEndpoint("SetEndPoint", args);
+    this.system.invalidate();
+  }
+
+  GetStartPoint(): EndpointResult | null {
+    return this.start === null ? null : [this.start.relativePoint, this.start.relativeTo, this.start.x, this.start.y];
+  }
+
+  GetEndPoint(): EndpointResult | null {
+    return this.end === null ? null : [this.end.relativePoint, this.end.relativeTo, this.end.x, this.end.y];
+  }
+
+  SetThickness(thickness: unknown): void {
+    this.thickness = checkNumber(thickness, `Usage: ${this.label()}:SetThickness(thickness)`);
+  }
+
+  GetThickness(): number {
+    return this.thickness;
+  }
+
+  protected override anchorTargets(): Region[] {
+    return [this.start, this.end].flatMap((endpoint) => (endpoint?.relativeTo ? [endpoint.relativeTo] : []));
+  }
+
+  private endpointPosition(endpoint: Endpoint, scale: number): [number, number] | null {
+    const target = this.targetRect(endpoint.relativeTo);
+    if (target === null) return null;
+    const [x, y] = pointPosition(target, endpoint.relativePoint);
+    return [x + endpoint.x * scale, y + endpoint.y * scale];
+  }
+
+  override snapshotNode(): FrameNode {
+    const node = super.snapshotNode();
+    if (this.start === null || this.end === null) return node;
+    const scale = this.GetEffectiveScale();
+    const a = this.endpointPosition(this.start, scale);
+    const b = this.endpointPosition(this.end, scale);
+    if (a === null || b === null) return node;
+    return {
+      ...node,
+      line: { start: { x: a[0], y: a[1] }, end: { x: b[0], y: b[1] }, thickness: this.thickness * scale },
+    };
+  }
+
+  protected override solve(): ScreenRect | null {
+    if (this.start === null || this.end === null) return null;
+    const scale = this.GetEffectiveScale();
+    const a = this.endpointPosition(this.start, scale);
+    const b = this.endpointPosition(this.end, scale);
+    if (a === null || b === null) return null;
+    return {
+      left: Math.min(a[0], b[0]),
+      bottom: Math.min(a[1], b[1]),
+      width: Math.abs(a[0] - b[0]),
+      height: Math.abs(a[1] - b[1]),
+    };
+  }
+}
+
+const JUSTIFY_H = ["LEFT", "CENTER", "RIGHT"] as const;
+const JUSTIFY_V = ["TOP", "MIDDLE", "BOTTOM"] as const;
+
+/**
+ * Text region. Without an explicit width (or two horizontal anchors) it takes
+ * the width of its text; without an explicit height it takes the height of
+ * its text laid out at its resolved width.
+ */
+export class FontString extends LayeredRegion {
+  private font: FontSpec | null = null;
+  private text = "";
+  private textColor: Color = WHITE;
+  private justifyH: (typeof JUSTIFY_H)[number] = "CENTER";
+  private justifyV: (typeof JUSTIFY_V)[number] = "MIDDLE";
+  private wordWrap = true;
+  private maxLines = 0;
+  private spacing = 0;
+
+  protected objectTypes(): ObjectTypes {
+    return FONT_STRING_TYPES;
+  }
+
+  SetFont(path: unknown, height: unknown, flags?: unknown): boolean {
+    const usage = `Usage: ${this.label()}:SetFont(font, height, flags)`;
+    if (typeof path !== "string") throw new WidgetError(usage);
+    this.font = { path, height: checkNumber(height, usage), flags: optionalString(flags, usage) ?? "" };
+    this.system.invalidate();
+    return true;
+  }
+
+  GetFont(): [path: string, height: number, flags: string] | null {
+    return this.font === null ? null : [this.font.path, this.font.height, this.font.flags];
+  }
+
+  SetText(text: unknown): void {
+    if (this.font === null) throw new WidgetError(`${this.label()}:SetText(): Font not set`);
+    if (text === undefined || text === null) this.text = "";
+    else if (typeof text === "string" || typeof text === "number") this.text = String(text);
+    else throw new WidgetError(`Usage: ${this.label()}:SetText(text)`);
+    this.system.invalidate();
+  }
+
+  GetText(): string {
+    return this.text;
+  }
+
+  SetTextColor(...args: unknown[]): void {
+    this.textColor = checkColor(args, `Usage: ${this.label()}:SetTextColor(r, g, b [, a])`);
+  }
+
+  GetTextColor(): ColorResult {
+    return colorResult(this.textColor);
+  }
+
+  SetJustifyH(justify: unknown): void {
+    this.justifyH = checkEnum(justify, JUSTIFY_H, `Usage: ${this.label()}:SetJustifyH(justifyH)`);
+  }
+
+  GetJustifyH(): string {
+    return this.justifyH;
+  }
+
+  SetJustifyV(justify: unknown): void {
+    this.justifyV = checkEnum(justify, JUSTIFY_V, `Usage: ${this.label()}:SetJustifyV(justifyV)`);
+  }
+
+  GetJustifyV(): string {
+    return this.justifyV;
+  }
+
+  SetWordWrap(wrap: unknown): void {
+    this.wordWrap = luaTruthy(wrap);
+    this.system.invalidate();
+  }
+
+  CanWordWrap(): boolean {
+    return this.wordWrap;
+  }
+
+  SetMaxLines(maxLines: unknown): void {
+    this.maxLines = Math.max(0, Math.trunc(checkNumber(maxLines, `Usage: ${this.label()}:SetMaxLines(maxLines)`)));
+    this.system.invalidate();
+  }
+
+  GetMaxLines(): number {
+    return this.maxLines;
+  }
+
+  SetSpacing(spacing: unknown): void {
+    this.spacing = checkNumber(spacing, `Usage: ${this.label()}:SetSpacing(spacing)`);
+    this.system.invalidate();
+  }
+
+  GetSpacing(): number {
+    return this.spacing;
+  }
+
+  private layout(maxWidth: number | null): TextLayout {
+    if (this.font === null) return { lineWidths: [], width: 0, height: 0 };
+    return layoutText(this.system.measurer, this.text, this.font, {
+      maxWidth,
+      wordWrap: this.wordWrap,
+      maxLines: this.maxLines,
+      spacing: this.spacing,
+    });
+  }
+
+  private boundWidth(): number | null {
+    const rect = this.screenRect();
+    if (rect !== null) return rect.width / this.GetEffectiveScale();
+    return this.explicitWidth > 0 ? this.explicitWidth : null;
+  }
+
+  protected override intrinsicWidth(): number {
+    return this.explicitWidth > 0 ? this.explicitWidth : this.layout(null).width;
+  }
+
+  protected override intrinsicHeight(width: number): number {
+    return this.explicitHeight > 0 ? this.explicitHeight : this.layout(width).height;
+  }
+
+  GetStringWidth(): number {
+    return this.layout(this.boundWidth()).width;
+  }
+
+  GetStringHeight(): number {
+    return this.layout(this.boundWidth()).height;
+  }
+
+  GetUnboundedStringWidth(): number {
+    return this.layout(null).width;
+  }
+
+  GetNumLines(): number {
+    return this.layout(this.boundWidth()).lineWidths.length;
+  }
+
+  override snapshotNode(): FrameNode {
+    return {
+      ...super.snapshotNode(),
+      text: this.text,
+      textColor: { ...this.textColor },
+      fontHeight: this.font?.height ?? null,
+      justifyH: this.justifyH,
+      justifyV: this.justifyV,
+    };
+  }
+}
