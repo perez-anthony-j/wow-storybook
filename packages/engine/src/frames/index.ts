@@ -16,5 +16,14 @@ export {
   type RectResult,
   type ScreenRect,
 } from "./region.ts";
-export { FrameSystem, type ScreenSize } from "./system.ts";
-export { fakeTextMeasurer, layoutText, type FontSpec, type TextLayout, type TextLayoutOptions, type TextMeasurer } from "./text.ts";
+export { FrameSystem, unknownTextureInfo, type ScreenSize, type TextureInfo, type TextureKind, type TextureSize } from "./system.ts";
+export {
+  fakeTextMeasurer,
+  layoutText,
+  parseMarkup,
+  type FontSpec,
+  type MarkupToken,
+  type TextLayout,
+  type TextLayoutOptions,
+  type TextMeasurer,
+} from "./text.ts";
