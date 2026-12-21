@@ -8,7 +8,6 @@ export {
   type ClientBuild,
   type PreviewOptions,
   type PreviewSession,
-  type UiColor,
 } from "./loader/preview.ts";
 export {
   TemplateRegistry,

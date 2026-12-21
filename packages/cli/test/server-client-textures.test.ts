@@ -174,6 +174,14 @@ describe("client texture route", () => {
     expect(source.asked).toEqual([134400, 134400]);
   });
 
+  it("reports a texture index that does not map game paths to file data IDs, without asking the source", async () => {
+    await writeFile(join(clientData, "texture-index.json"), JSON.stringify({ "interface/icons/inv_misc_questionmark.blp": "134400" }));
+    const failed = await raw(server.url, "/client-texture?path=interface/icons/inv_misc_questionmark", auth);
+    expect(failed.status).toBe(502);
+    expect(failed.body.toString()).toMatch(/^texture unavailable: /);
+    expect(source.asked).toEqual([]);
+  });
+
   it("closes the source with the server", async () => {
     await server.close();
     expect(source.closed).toBe(true);

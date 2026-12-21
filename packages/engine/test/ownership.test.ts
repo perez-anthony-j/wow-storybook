@@ -1,5 +1,6 @@
 import { CLIENT_ADDONS_DIRECTORY, SHIPPED_FAKES_DIRECTORY, type FrameNode, type NodeOwner } from "@wow-storybook/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Ownership } from "../src/binding/ownership.ts";
 import { CLIENT_ROOT_ADDONS } from "../src/loader/addons.ts";
 import { createLuaRuntime, fakeTextMeasurer, startPreview, type WowLuaRuntime } from "../src/index.ts";
 import { memoryFiles } from "./fixtures/files.ts";
@@ -73,6 +74,18 @@ describe("node ownership", () => {
       XmlWindow: ADDON,
       XmlWindowChild: ADDON,
     });
+  });
+
+  it("gives the client what client code creates from a client template with CreateFrame while it loads", async () => {
+    const byName = await nodes({
+      ...client({
+        "Templates.xml": '<Ui><Frame name="ClientListTemplate" virtual="true"><Frames><Frame name="$parentRow"/></Frames></Frame></Ui>',
+        "Lists.lua": "CreateFrame('Frame', 'ClientMadeList', UIParent, 'ClientListTemplate')",
+      }),
+      "MyAddon/MyAddon.toc": "Core.lua",
+      "MyAddon/Core.lua": "",
+    });
+    expect(owners(byName, ["ClientMadeList", "ClientMadeListRow"])).toEqual({ ClientMadeList: CLIENT, ClientMadeListRow: CLIENT });
   });
 
   it("gives the addon what client code creates while the addon's code is on the stack, and the client what it creates at load", async () => {
@@ -191,5 +204,31 @@ describe("node ownership", () => {
     );
     const shownBy = Object.fromEntries(["ClientTip", "ClientMenu", "ClientAlert", "ClientBanner"].map((name) => [name, byName.get(name)?.shownBy]));
     expect(shownBy).toEqual({ ClientTip: ADDON, ClientMenu: ADDON, ClientAlert: undefined, ClientBanner: STORY });
+  });
+});
+
+describe("Ownership", () => {
+  it("is back to the stack's owner after an action that throws", () => {
+    const ownership = new Ownership(() => [], "MyAddon");
+    expect(() =>
+      ownership.during(ADDON, () => {
+        throw new Error("host failure");
+      }),
+    ).toThrow("host failure");
+    expect(ownership.running()).toEqual(CLIENT);
+  });
+
+  it("does not walk the stack while the addon's own files load", () => {
+    let walks = 0;
+    const ownership = new Ownership(() => {
+      walks += 1;
+      return [];
+    }, "MyAddon");
+    let running: NodeOwner | null = null;
+    ownership.during(ADDON, () => {
+      running = ownership.running();
+    });
+    expect(running).toEqual(ADDON);
+    expect(walks).toBe(0);
   });
 });

@@ -5,6 +5,8 @@ export const UI_COLORS_FILE = "ui-colors.json";
 export const API_DOCS_FILE = "api-docs.json";
 
 /** The client's enUS global strings, from name to text. */
+export const FileListSchema = z.array(z.string());
+export const FileTextsSchema = z.record(z.string(), z.string());
 export const GlobalStringsSchema = z.record(z.string(), z.string());
 export type GlobalStrings = z.infer<typeof GlobalStringsSchema>;
 
@@ -45,3 +47,7 @@ export type Atlas = z.infer<typeof AtlasSchema>;
 /** The client's atlases keyed by lower-case name. */
 export const AtlasesSchema = z.record(z.string(), AtlasSchema);
 export type Atlases = z.infer<typeof AtlasesSchema>;
+
+/** The client's textures, from lower-case game path with its `.blp` extension to file data ID. */
+export const TextureIndexSchema = z.record(z.string(), z.number().int());
+export type TextureIndex = z.infer<typeof TextureIndexSchema>;

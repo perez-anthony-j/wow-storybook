@@ -59,6 +59,27 @@ describe("readDb2", () => {
     ]);
   });
 
+  it("reads a signed column as a negative number", () => {
+    const signed = buildDb2(
+      [
+        { bits: 8, type: 5 },
+        { bits: 8, type: 5 },
+      ],
+      [{ key: 0n, rows: [[0xff, 0x7f]], strings: "\0", ids: [1], copies: [] }],
+      2,
+    );
+    expect(readDb2(signed, [])).toEqual([{ id: 1, values: [-1, 127] }]);
+  });
+
+  it("rejects a copy row whose source is not in its section", () => {
+    const dangling = buildDb2(
+      [{ bits: 32, type: 0 }],
+      [{ key: 0n, rows: [[1]], strings: "\0", ids: [100], copies: [[300, 999]] }],
+      4,
+    );
+    expect(() => readDb2(dangling, [])).toThrow(new Db2FormatError("Copy row 300 refers to a row that is not in its section"));
+  });
+
   it("rejects tables that use an offset map", () => {
     const sparse = buildDb2([{ bits: 32, type: 0 }], [{ key: 0n, rows: [[1]], strings: "\0", ids: [1], copies: [] }], 4, 1 | 4);
     expect(() => readDb2(sparse, [])).toThrow(Db2FormatError);

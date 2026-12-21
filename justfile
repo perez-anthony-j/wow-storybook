@@ -22,7 +22,7 @@ typecheck:
 
 # Fail if any tracked file is Blizzard client data
 no-client-files:
-    git ls-files | node --input-type=module -e 'import { findClientFiles } from "./packages/extract/src/check-no-client-files.ts"; import { readFileSync } from "node:fs"; const found = findClientFiles(readFileSync(0, "utf8").split("\n")); console.log(found.join("\n")); process.exit(found.length === 0 ? 0 : 1);'
+    git ls-files | node packages/extract/src/check-no-client-files-main.ts
 
 # Run everything that must pass before a commit
 check: test typecheck no-client-files

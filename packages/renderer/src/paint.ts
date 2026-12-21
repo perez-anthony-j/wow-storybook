@@ -102,6 +102,13 @@ export interface TexturePattern {
   repetition: "repeat" | "repeat-x" | "repeat-y" | "no-repeat";
 }
 
+function repetitionOf(repeatX: boolean, repeatY: boolean): TexturePattern["repetition"] {
+  if (repeatX && repeatY) return "repeat";
+  if (repeatX) return "repeat-x";
+  if (repeatY) return "repeat-y";
+  return "no-repeat";
+}
+
 /**
  * How a texture node's image lands in its box: the corners of `texCoords`
  * (upper-left, lower-left, upper-right) give the image point under each
@@ -111,8 +118,8 @@ export interface TexturePattern {
  */
 export function texturePattern(node: FrameNode, box: Size, image: Size): TexturePattern | null {
   const [ulx, uly, llx, lly, urx, ury] = node.texCoords ?? DEFAULT_TEX_COORDS;
-  const scaleX = image.width * (node.horizTile === true ? box.width / image.width : 1);
-  const scaleY = image.height * (node.vertTile === true ? box.height / image.height : 1);
+  const scaleX = node.horizTile === true ? box.width : image.width;
+  const scaleY = node.vertTile === true ? box.height : image.height;
   const a = (scaleX * (urx - ulx)) / box.width;
   const c = (scaleX * (llx - ulx)) / box.height;
   const b = (scaleY * (ury - uly)) / box.width;
@@ -125,7 +132,7 @@ export function texturePattern(node: FrameNode, box: Size, image: Size): Texture
   const repeatY = node.vertTile === true || node.vertWrap === "REPEAT";
   return {
     matrix: [d / determinant, -b / determinant, -c / determinant, a / determinant, (c * f - d * e) / determinant, (b * e - a * f) / determinant],
-    repetition: repeatX && repeatY ? "repeat" : repeatX ? "repeat-x" : repeatY ? "repeat-y" : "no-repeat",
+    repetition: repetitionOf(repeatX, repeatY),
   };
 }
 
@@ -146,25 +153,22 @@ export function textureCompositing(node: FrameNode): TextureCompositing {
   };
 }
 
-function paintTexture(element: HTMLElement, node: FrameNode, box: CssBox, options: PaintOptions): void {
-  if (node.colorTexture !== null) {
-    element.style.background = css(multiply(node.colorTexture, node.vertexColor));
-    return;
-  }
-  const image = node.texture === null ? null : (options.resolveTexture?.(node.texture) ?? null);
-  if (image === null) {
-    const name = node.texture ?? node.atlas;
-    if (name === null) return;
-    element.style.background = "rgba(128, 128, 128, 0.35)";
-    element.style.border = "1px dashed rgba(200, 200, 200, 0.6)";
-    element.style.font = "9px sans-serif";
-    element.style.color = "rgba(255, 255, 255, 0.8)";
-    element.style.overflow = "hidden";
-    element.textContent = name;
-    return;
-  }
-  const pattern = texturePattern(node, box, image);
-  if (pattern === null) return;
+function paintPlaceholder(element: HTMLElement, name: string): void {
+  element.style.background = "rgba(128, 128, 128, 0.35)";
+  element.style.border = "1px dashed rgba(200, 200, 200, 0.6)";
+  element.style.font = "9px sans-serif";
+  element.style.color = "rgba(255, 255, 255, 0.8)";
+  element.style.overflow = "hidden";
+  element.textContent = name;
+}
+
+interface TextureCanvas {
+  canvas: HTMLCanvasElement;
+  context: CanvasRenderingContext2D;
+  scale: DOMMatrix;
+}
+
+function createTextureCanvas(box: Size): TextureCanvas {
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.ceil(box.width));
   canvas.height = Math.max(1, Math.ceil(box.height));
@@ -173,37 +177,57 @@ function paintTexture(element: HTMLElement, node: FrameNode, box: CssBox, option
   canvas.style.height = "100%";
   const context = canvas.getContext("2d");
   if (context === null) throw new Error("2d canvas context unavailable");
-  const scale = new DOMMatrix([canvas.width / box.width, 0, 0, canvas.height / box.height, 0, 0]);
+  return { canvas, context, scale: new DOMMatrix([canvas.width / box.width, 0, 0, canvas.height / box.height, 0, 0]) };
+}
+
+function drawTexture({ context, scale }: TextureCanvas, image: ImageBitmap, box: Size, placement: DOMMatrix, fill: CanvasPattern | null): void {
+  if (fill === null) {
+    context.setTransform(scale.multiply(placement));
+    context.drawImage(image, 0, 0);
+    return;
+  }
+  context.setTransform(scale);
+  context.fillStyle = fill;
+  context.fillRect(0, 0, box.width, box.height);
+}
+
+function applyVertexTint({ context, scale }: TextureCanvas, box: Size, tint: Color, redraw: () => void): void {
+  context.filter = "none";
+  context.globalCompositeOperation = "multiply";
+  context.setTransform(scale);
+  context.fillStyle = css({ ...tint, a: 1 });
+  context.fillRect(0, 0, box.width, box.height);
+  context.globalCompositeOperation = "destination-in";
+  redraw();
+}
+
+function paintTexture(element: HTMLElement, node: FrameNode, box: CssBox, options: PaintOptions): void {
+  if (node.colorTexture !== null) {
+    element.style.background = css(multiply(node.colorTexture, node.vertexColor));
+    return;
+  }
+  const image = node.texture === null ? null : (options.resolveTexture?.(node.texture) ?? null);
+  if (image === null) {
+    const name = node.texture ?? node.atlas;
+    if (name !== null) paintPlaceholder(element, name);
+    return;
+  }
+  const pattern = texturePattern(node, box, image);
+  if (pattern === null) return;
+  const target = createTextureCanvas(box);
   const placement = new DOMMatrix(pattern.matrix);
-  const fill = pattern.repetition === "no-repeat" ? null : context.createPattern(image, pattern.repetition);
+  const fill = pattern.repetition === "no-repeat" ? null : target.context.createPattern(image, pattern.repetition);
   fill?.setTransform(placement);
-  const draw = (): void => {
-    if (fill === null) {
-      context.setTransform(scale.multiply(placement));
-      context.drawImage(image, 0, 0);
-    } else {
-      context.setTransform(scale);
-      context.fillStyle = fill;
-      context.fillRect(0, 0, box.width, box.height);
-    }
-  };
   const compositing = textureCompositing(node);
-  if (compositing.filter !== null) context.filter = compositing.filter;
+  if (compositing.filter !== null) target.context.filter = compositing.filter;
+  const draw = (): void => drawTexture(target, image, box, placement, fill);
   draw();
   const tint = node.vertexColor;
-  if (tint !== null && (tint.r < 1 || tint.g < 1 || tint.b < 1)) {
-    context.filter = "none";
-    context.globalCompositeOperation = "multiply";
-    context.setTransform(scale);
-    context.fillStyle = css({ ...tint, a: 1 });
-    context.fillRect(0, 0, box.width, box.height);
-    context.globalCompositeOperation = "destination-in";
-    draw();
-  }
+  if (tint !== null && (tint.r < 1 || tint.g < 1 || tint.b < 1)) applyVertexTint(target, box, tint, draw);
   element.style.opacity = compositing.opacity === 1 ? "" : String(compositing.opacity);
   if (compositing.mixBlendMode !== null) element.style.mixBlendMode = compositing.mixBlendMode;
   if (compositing.transform !== null) element.style.transform = compositing.transform;
-  element.append(canvas);
+  element.append(target.canvas);
 }
 
 export interface TextStyle {

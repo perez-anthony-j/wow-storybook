@@ -16,17 +16,17 @@ export interface BuildReportInput {
 
 /**
  * Combines a snapshot, its layout analysis and the Lua errors into a report.
- * The analysis runs on the whole snapshot; in addon scope an overlap is kept
- * when both its nodes are in scope, and a clipped or unresolved node when it
- * is.
+ * In addon scope the analysis runs on the nodes in scope and their context;
+ * an overlap is kept when both its nodes are in scope, and a clipped or
+ * unresolved node when it is.
  */
 export function buildReport({ scope, ...input }: BuildReportInput): LayoutReport {
-  const analysis = analyzeLayout(input.snapshot);
   const { windows, attached } = findWindows(input.snapshot);
   if (scope === "full") {
-    return { schemaVersion: 1, ...input, ...analysis, scope: { kind: "full", context: [], leftOut: { client: 0, dependency: 0 } }, windows, attached };
+    return { schemaVersion: 1, ...input, ...analyzeLayout(input.snapshot), scope: { kind: "full", context: [], leftOut: { client: 0, dependency: 0 } }, windows, attached };
   }
   const scoped = addonScope(input.snapshot);
+  const analysis = analyzeLayout(scoped.snapshot);
   const context = new Set(scoped.scope.context);
   const listed = new Set(scoped.snapshot.nodes.flatMap((node) => (context.has(node.id) ? [] : [node.id])));
   return {

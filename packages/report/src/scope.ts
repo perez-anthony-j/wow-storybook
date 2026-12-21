@@ -78,7 +78,12 @@ function union(a: Rect | null, b: Rect | null): Rect | null {
 export function findWindows(snapshot: FrameSnapshot): { windows: PreviewWindow[]; attached: number[] } {
   const byId = new Map(snapshot.nodes.map((node) => [node.id, node]));
   const children = new Map<number, FrameNode[]>();
-  for (const node of snapshot.nodes) if (node.parentId !== null) children.set(node.parentId, [...(children.get(node.parentId) ?? []), node]);
+  for (const node of snapshot.nodes) {
+    if (node.parentId === null) continue;
+    const siblings = children.get(node.parentId) ?? [];
+    siblings.push(node);
+    children.set(node.parentId, siblings);
+  }
   const screen: Rect = { left: 0, bottom: 0, width: snapshot.screen.width, height: snapshot.screen.height };
   const addonCode = (node: FrameNode): boolean => isAddonOwned(node.owner) || shownByAddonCode(node);
 

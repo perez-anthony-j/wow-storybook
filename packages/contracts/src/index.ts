@@ -267,6 +267,10 @@ export type ReportScope = z.infer<typeof ReportScopeSchema>;
  * image files written. Overlaps, clipped and unresolved nodes are those of
  * `scope`.
  */
+/** A texture the preview could not load, and the server's or the decoder's reason. */
+export const TextureFailureSchema = z.object({ texture: z.string(), reason: z.string() });
+export type TextureFailure = z.infer<typeof TextureFailureSchema>;
+
 export const LayoutReportSchema = z.object({
   schemaVersion: z.literal(1),
   addon: z.string(),
@@ -283,6 +287,7 @@ export const LayoutReportSchema = z.object({
   windows: z.array(PreviewWindowSchema).optional(),
   attached: z.array(z.number().int()).optional(),
   images: z.array(PreviewImageSchema).optional(),
+  textureFailures: z.array(TextureFailureSchema).optional(),
 });
 export type LayoutReport = z.infer<typeof LayoutReportSchema>;
 
@@ -412,3 +417,4 @@ export type PreviewResult = z.infer<typeof PreviewResultSchema>;
 export * from "./apiDocs.ts";
 export * from "./clientTables.ts";
 export * from "./blp.ts";
+export * from "./toc.ts";

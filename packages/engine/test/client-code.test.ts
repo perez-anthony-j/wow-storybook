@@ -1,5 +1,6 @@
 import { CLIENT_ADDONS_DIRECTORY, SHIPPED_FAKES_DIRECTORY } from "@wow-storybook/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ErrorLog } from "../src/binding/errors.ts";
 import { CLIENT_ROOT_ADDONS } from "../src/loader/addons.ts";
 import { createLuaRuntime, fakeTextMeasurer, startPreview, type WowLuaRuntime } from "../src/index.ts";
 import { memoryFiles } from "./fixtures/files.ts";
@@ -153,5 +154,19 @@ describe("client code", () => {
   it("is absent from the result when there is no client code", async () => {
     const result = (await preview({ "MyAddon/MyAddon.toc": "Core.lua", "MyAddon/Core.lua": "" })).result();
     expect(result).not.toHaveProperty("client");
+  });
+});
+
+describe("ErrorLog.duringClient", () => {
+  it("files errors as the addon's again after an action that throws", () => {
+    const log = new ErrorLog(lua);
+    expect(() =>
+      log.duringClient(() => {
+        throw new Error("host failure");
+      }),
+    ).toThrow("host failure");
+    log.record({ message: "MyAddon/Core.lua:1: addon broke", file: "MyAddon/Core.lua", line: 1, call: null, stack: null });
+    expect(log.records.map((record) => record.message)).toEqual(["MyAddon/Core.lua:1: addon broke"]);
+    expect(log.clientRecords).toEqual([]);
   });
 });

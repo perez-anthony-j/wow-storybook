@@ -3,6 +3,8 @@ import { parseArgs } from "node:util";
 import { resolve } from "node:path";
 import {
   ArchiveReaderError,
+  ClientTableUnavailableError,
+  Db2FormatError,
   InstallNotFoundError,
   ProductNotFoundError,
   extractClientData,
@@ -56,7 +58,9 @@ async function main(argv: string[]): Promise<number> {
     if (
       error instanceof InstallNotFoundError ||
       error instanceof ProductNotFoundError ||
-      error instanceof ArchiveReaderError
+      error instanceof ArchiveReaderError ||
+      error instanceof ClientTableUnavailableError ||
+      error instanceof Db2FormatError
     ) {
       process.stderr.write(`${error.message}\n`);
       return 1;

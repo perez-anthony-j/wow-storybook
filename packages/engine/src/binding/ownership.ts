@@ -45,12 +45,15 @@ export class Ownership implements OwnerSource {
   during(owner: NodeOwner, action: () => void): void {
     const previous = this.loading;
     this.loading = owner;
-    action();
-    this.loading = previous;
+    try {
+      action();
+    } finally {
+      this.loading = previous;
+    }
   }
 
   running(): NodeOwner {
-    if (this.loading?.kind === "client") return this.loading;
+    if (this.loading?.kind === "client" || this.loading?.kind === "addon") return this.loading;
     let best = this.loading ?? CLIENT_OWNER;
     for (const file of this.callerFiles()) {
       const owner = this.ownerOfFile(file);

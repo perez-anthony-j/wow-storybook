@@ -154,9 +154,9 @@ export function formatReport(report: LayoutReport): string {
   const lines: string[] = [`Layout report: ${report.addon} / ${report.story}`];
   if (report.clientBuild !== null) lines.push(`Client build: ${report.clientBuild}`);
   lines.push(...formatScope(report));
-  const addonScope = report.scope?.kind === "addon";
+  const isAddonScope = report.scope?.kind === "addon";
   if (report.images !== undefined) {
-    if (report.images.length === 0 && addonScope) lines.push(noWindow(report));
+    if (report.images.length === 0 && isAddonScope) lines.push(noWindow(report));
     else lines.push(`Images (${report.images.length}):`);
     for (const image of report.images) {
       const window = image.window === null ? undefined : nodes.get(image.window);
@@ -164,13 +164,19 @@ export function formatReport(report: LayoutReport): string {
       lines.push(image.window === null ? `- ${image.path}: the whole screen ${formatSize(image.rect)}` : `- ${image.path}: ${window === undefined ? `#${image.window}` : label(window)} ${where}`);
     }
   }
-  const attached = addonScope ? (report.attached ?? []) : [];
+  const attached = isAddonScope ? (report.attached ?? []) : [];
   if (attached.length > 0) {
     lines.push(`Attached to client frames, not in any image (${attached.length}):`);
     for (const id of attached) {
       const rect = nodes.get(id)?.rect ?? null;
       lines.push(`- ${describe(id)} ${rect === null ? "no rect" : formatRect(rect)}`);
     }
+  }
+
+  const textureFailures = report.textureFailures ?? [];
+  if (textureFailures.length > 0) {
+    lines.push(`Textures not loaded (${textureFailures.length}):`);
+    lines.push(...textureFailures.map(({ texture, reason }) => `- ${texture}: ${reason}`));
   }
 
   lines.push("", `Errors (${report.errors.length}):`);

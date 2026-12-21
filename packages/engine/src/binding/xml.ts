@@ -618,19 +618,20 @@ export class XmlLoader {
     }
     const { origin } = definition;
     if (origin !== null) this.invoke(animation, definition.at, owner, "<Origin>", "SetOrigin", [origin.point, origin.x, origin.y]);
-    const { childKey, targetKey, target } = properties;
-    const [attribute, value, found] =
-      childKey !== undefined
-        ? ["childKey", childKey, this.keyPath(region, childKey)]
-        : targetKey !== undefined
-          ? ["targetKey", targetKey, this.keyPath(region, targetKey)]
-          : target !== undefined
-            ? ["target", target, this.system.findByName(this.substitute(target, region)) ?? null]
-            : [null, "", null];
-    if (attribute !== null && found === null) this.report(definition.at, `${owner} ${attribute} "${value}" does not exist`);
-    else if (found !== null) animation.SetTarget(found);
+    const target = this.animationTarget(region, properties);
+    if (target !== null) {
+      if (target.found === null) this.report(definition.at, `${owner} ${target.attribute} "${target.value}" does not exist`);
+      else animation.SetTarget(target.found);
+    }
     this.applyScripts(animation, definition.scripts, owner);
     this.widgets.runScript(animation, "OnLoad", [], this.errors.phase);
+  }
+
+  private animationTarget(region: Region, { childKey, targetKey, target }: AnimationDefinition["properties"]): { attribute: string; value: string; found: Region | null } | null {
+    if (childKey !== undefined) return { attribute: "childKey", value: childKey, found: this.keyPath(region, childKey) };
+    if (targetKey !== undefined) return { attribute: "targetKey", value: targetKey, found: this.keyPath(region, targetKey) };
+    if (target !== undefined) return { attribute: "target", value: target, found: this.system.findByName(this.substitute(target, region)) ?? null };
+    return null;
   }
 
   private applyMasks(mask: LayeredRegion, definition: TextureDefinition): void {

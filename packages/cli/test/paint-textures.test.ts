@@ -118,6 +118,21 @@ describe("texture painting", () => {
     expect(placeholder).not.toEqual(BLUE);
   }, 120_000);
 
+  it("reports why an addon's texture file could not be decoded", async () => {
+    const addonDir = join(workDir, "Broken");
+    await mkdir(join(addonDir, "Media"), { recursive: true });
+    await writeFile(join(addonDir, "Media", "bad.tga"), Uint8Array.from([1, 2, 3]));
+    await writeFile(join(addonDir, "Broken.toc"), "## Interface: 16001\n## Title: Broken\nBroken.lua\n");
+    await writeFile(
+      join(addonDir, "Broken.lua"),
+      ['local art = UIParent:CreateTexture(nil, "ARTWORK")', "art:SetSize(40, 20)", 'art:SetPoint("TOPLEFT", 0, 0)', 'art:SetTexture("Interface\\\\AddOns\\\\Broken\\\\Media\\\\bad")', ""].join("\n"),
+    );
+    const result = await runPreviewCommand({ addonDir, out: join(workDir, "broken.png"), full: true });
+    expect(result.report.textureFailures).toHaveLength(1);
+    expect(result.report.textureFailures?.[0]?.texture.toLowerCase()).toContain("media\\bad");
+    expect(result.text).toContain("Textures not loaded (1):");
+  }, 120_000);
+
   it("paints an addon's own uncompressed BLP file", async () => {
     const addonDir = join(workDir, "Blp");
     await mkdir(join(addonDir, "Media"), { recursive: true });

@@ -1,4 +1,4 @@
-import { decodeBlp, type AddonFiles, type FrameSnapshot } from "@wow-storybook/contracts";
+import { decodeBlp, type AddonFiles, type FrameSnapshot, type TextureFailure } from "@wow-storybook/contracts";
 import { decodeTga } from "./tga.ts";
 
 /** Where texture names are looked up: the addon folders the server reaches. */
@@ -47,7 +47,8 @@ function textureUrl(location: TextureLocation, origin: string): string {
 
 async function decodeTexture(location: TextureLocation, origin: string, token: string): Promise<ImageBitmap | null> {
   const response = await fetch(textureUrl(location, origin), { headers: { "x-preview-token": token } });
-  if (!response.ok) return null;
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`answered ${response.status}: ${await response.text()}`);
   const extension = location.kind === "addon" ? location.path.slice(location.path.lastIndexOf(".")).toLowerCase() : ".png";
   if (extension !== ".tga" && extension !== ".blp") return createImageBitmap(await response.blob());
   const bytes = new Uint8Array(await response.arrayBuffer());
@@ -55,14 +56,20 @@ async function decodeTexture(location: TextureLocation, origin: string, token: s
   return createImageBitmap(new ImageData(new Uint8ClampedArray(rgba), width, height));
 }
 
+export interface LoadedTextures {
+  images: Map<string, ImageBitmap>;
+  failures: TextureFailure[];
+}
+
 /**
  * Fetches and decodes the image of every visible texture node in `snapshot`,
  * keyed by its `texture` value. Client textures come as PNG from the
  * server's client texture route, addon textures from the addon route as
  * BLP, TGA, PNG or JPEG. A texture that is missing or does not decode is
- * left out.
+ * left out of `images`; one that fails other than by the server answering
+ * 404 is listed in `failures` with the server's answer or the decode error.
  */
-export async function loadTextures(snapshot: FrameSnapshot, files: AddonFiles, origin: string, token: string): Promise<Map<string, ImageBitmap>> {
+export async function loadTextures(snapshot: FrameSnapshot, files: AddonFiles, origin: string, token: string): Promise<LoadedTextures> {
   const names = new Set(snapshot.nodes.flatMap((node) => (node.visible && node.colorTexture === null && node.texture !== null ? [node.texture] : [])));
   const listings = new Map<string, Promise<readonly string[]>>();
   const lookup: TextureLookup = {
@@ -72,12 +79,21 @@ export async function loadTextures(snapshot: FrameSnapshot, files: AddonFiles, o
       return listing;
     },
   };
-  const loaded = await Promise.allSettled(
-    [...names].map(async (name) => [name, await decodeTexture(await locateTexture(name, lookup), origin, token)] as const),
+  const loaded = await Promise.all(
+    [...names].map((texture) =>
+      locateTexture(texture, lookup)
+        .then((location) => decodeTexture(location, origin, token))
+        .then(
+          (image) => ({ texture, image, reason: null }),
+          (error: unknown) => ({ texture, image: null, reason: error instanceof Error ? error.message : String(error) }),
+        ),
+    ),
   );
-  const textures = new Map<string, ImageBitmap>();
-  for (const result of loaded) {
-    if (result.status === "fulfilled" && result.value[1] !== null) textures.set(result.value[0], result.value[1]);
+  const images = new Map<string, ImageBitmap>();
+  const failures: TextureFailure[] = [];
+  for (const { texture, image, reason } of loaded) {
+    if (image !== null) images.set(texture, image);
+    if (reason !== null) failures.push({ texture, reason });
   }
-  return textures;
+  return { images, failures };
 }

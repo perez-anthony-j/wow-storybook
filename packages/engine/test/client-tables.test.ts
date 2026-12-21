@@ -1,6 +1,6 @@
-import { SHIPPED_FAKES_DIRECTORY, type Atlases } from "@wow-storybook/contracts";
+import { SHIPPED_FAKES_DIRECTORY, type Atlases, type UiColor } from "@wow-storybook/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createLuaRuntime, fakeTextMeasurer, startPreview, type UiColor, type WowLuaRuntime } from "../src/index.ts";
+import { createLuaRuntime, fakeTextMeasurer, startPreview, type WowLuaRuntime } from "../src/index.ts";
 import { memoryFiles } from "./fixtures/files.ts";
 
 let lua: WowLuaRuntime;

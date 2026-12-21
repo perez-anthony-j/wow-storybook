@@ -105,7 +105,7 @@ export async function runPreviewCommand(options: PreviewCommandOptions): Promise
     const query = new URLSearchParams({ addon });
     if (options.story !== undefined) query.set("story", options.story);
     const full = options.full === true;
-    const report = await renderPage(`${server.url}/?${query}#token=${server.token}`, options.timeoutMs ?? PAGE_TIMEOUT_MS, ({ result }) => {
+    const report = await renderPage(`${server.url}/?${query}#token=${server.token}`, options.timeoutMs ?? PAGE_TIMEOUT_MS, ({ result, textureFailures }) => {
       const built = buildReport({
         addon: result.addon,
         story: result.story ?? "(none)",
@@ -118,7 +118,7 @@ export async function runPreviewCommand(options: PreviewCommandOptions): Promise
       });
       const screen = { left: 0, bottom: 0, ...result.snapshot.screen };
       const images = full ? [{ path: options.out, window: null, rect: screen }] : windowImages(options.out, built.windows ?? [], result.snapshot);
-      return { ...built, images };
+      return { ...built, images, ...(textureFailures.length === 0 ? {} : { textureFailures }) };
     });
     const text = formatReport(report);
     if (options.report !== undefined) await writeFile(options.report, `${text}\n`);

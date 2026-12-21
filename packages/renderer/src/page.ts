@@ -4,6 +4,8 @@ import {
   ApiDocsSchema,
   AtlasesSchema,
   CLIENT_ADDONS_DIRECTORY,
+  FileListSchema,
+  FileTextsSchema,
   GLOBAL_STRINGS_FILE,
   GlobalStringsSchema,
   UI_COLORS_FILE,
@@ -14,6 +16,7 @@ import {
   type GlobalStrings,
   type LuaRuntime,
   type PreviewResult,
+  type TextureFailure,
   type UiColor,
 } from "@wow-storybook/contracts";
 import { CLIENT_FONT_FILES, createDomTextMeasurer, defaultFontFamilyFor, loadFontFaces } from "./fonts.ts";
@@ -38,7 +41,7 @@ export interface RunPreviewOptions {
 export type RunPreview = (options: RunPreviewOptions) => Promise<PreviewResult>;
 
 export type PreviewState =
-  | { status: "ready"; result: PreviewResult }
+  | { status: "ready"; result: PreviewResult; textureFailures: TextureFailure[] }
   | { status: "failed"; result: null; message: string };
 
 declare global {
@@ -62,7 +65,7 @@ export function createHttpAddonFiles(origin: string, token: string): AddonFiles 
     },
     async list(prefix) {
       const response = await fetch(`${origin}/addons-list?prefix=${encodeURIComponent(prefix)}`, { headers });
-      return response.ok ? ((await response.json()) as string[]) : [];
+      return response.ok ? FileListSchema.parse(await response.json()) : [];
     },
   };
 }
@@ -78,7 +81,7 @@ async function fetchFiles(url: string, token: string): Promise<Record<string, st
   const response = await fetch(url, { headers: { "x-preview-token": token } });
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`${url} answered ${response.status}`);
-  return (await response.json()) as Record<string, string>;
+  return FileTextsSchema.parse(await response.json());
 }
 
 /**
@@ -101,9 +104,12 @@ async function withClientCode(files: AddonFiles, origin: string, token: string):
   };
 }
 
-async function fetchClientTable<T>(origin: string, token: string, file: string, schema: { parse(value: unknown): T }): Promise<T | null> {
-  const response = await fetch(`${origin}/client/${file}?token=${token}`);
-  return response.ok ? schema.parse(await response.json()) : null;
+export async function fetchClientTable<T>(origin: string, token: string, file: string, schema: { parse(value: unknown): T }): Promise<T | null> {
+  const url = `${origin}/client/${file}`;
+  const response = await fetch(`${url}?token=${token}`);
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`${url} answered ${response.status}`);
+  return schema.parse(await response.json());
 }
 
 /**
@@ -141,8 +147,8 @@ export async function startPreviewPage(dependencies: PageDependencies, container
       ...(atlases === null ? {} : { atlases }),
     });
     const textures = await loadTextures(result.snapshot, files, origin, token);
-    paintSnapshot(result.snapshot, container, { resolveTexture: (name) => textures.get(name) ?? null, ...dependencies.paint });
-    window.__preview = { status: "ready", result };
+    paintSnapshot(result.snapshot, container, { resolveTexture: (name) => textures.images.get(name) ?? null, ...dependencies.paint });
+    window.__preview = { status: "ready", result, textureFailures: textures.failures };
   } catch (error) {
     window.__preview = { status: "failed", result: null, message: error instanceof Error ? error.message : String(error) };
   }

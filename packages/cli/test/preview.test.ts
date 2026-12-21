@@ -211,10 +211,11 @@ describe("shipped fakes and client data routes", () => {
     }
   });
 
-  it("refuses the client route when no client data was given", async () => {
+  it("answers not found on the client route when no client data was given, and refuses it without the token", async () => {
     const server = await startPreviewServer({ addonsRoot, entry: FAKE_ENTRY });
     try {
-      expect(await raw(server.url, `/client/Fonts/frizqt__.ttf?token=${server.token}`)).toEqual(forbidden);
+      expect(await raw(server.url, `/client/Fonts/frizqt__.ttf?token=${server.token}`)).toEqual({ status: 404, body: "not found" });
+      expect(await raw(server.url, "/client/Fonts/frizqt__.ttf?token=wrong")).toEqual(forbidden);
     } finally {
       await server.close();
     }

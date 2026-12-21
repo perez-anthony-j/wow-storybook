@@ -11,10 +11,6 @@ type WidgetObject = Region | Font | AnimationGroup | Animation;
 /** The class of a widget object. */
 export type WidgetClass = abstract new (...args: never[]) => WidgetObject;
 
-function widgetClass(object: WidgetObject): WidgetClass {
-  return Object.getPrototypeOf(object).constructor;
-}
-
 /** The handlers of one script: an intrinsic's before and after the object's own handler and its hooks. */
 interface ScriptEntry {
   handler: LuaFunctionRef | null;
@@ -96,7 +92,7 @@ export function isTable(value: unknown): value is LuaTableRef {
   return value !== null && typeof value === "object" && "kind" in value && value.kind === "table";
 }
 
-function modelMethodNames(prototype: object): string[] {
+function modelMethodNames(prototype: object | null): string[] {
   const names = new Set<string>();
   for (let current: object | null = prototype; current !== null && current !== Object.prototype; current = Object.getPrototypeOf(current)) {
     for (const name of Object.getOwnPropertyNames(current)) {
@@ -128,7 +124,7 @@ export class WidgetBinding implements ScriptHost {
   readonly callerStack: () => string;
   private readonly tables = new Map<WidgetObject, LuaTableRef>();
   private readonly objects = new Map<LuaTableRef, WidgetObject>();
-  private readonly metatables = new Map<WidgetClass, LuaTableRef>();
+  private readonly metatables = new Map<object | null, LuaTableRef>();
   private readonly hostMethods = new Map<string, LuaFunctionRef>();
   private readonly scriptMethods: ReadonlyMap<string, ScriptMethod>;
   private readonly frameMethods: ReadonlyMap<string, FrameMethod>;
@@ -169,7 +165,7 @@ export class WidgetBinding implements ScriptHost {
     const existing = this.tables.get(object);
     if (existing !== undefined) return existing;
     const table = this.lua.createTable();
-    this.lua.setMetatable(table, this.metatableOf(widgetClass(object)));
+    this.lua.setMetatable(table, this.metatableOf(Reflect.getPrototypeOf(object)));
     this.tables.set(object, table);
     this.objects.set(table, object);
     const name = object.GetName();
@@ -253,12 +249,11 @@ export class WidgetBinding implements ScriptHost {
     for (const handler of handlers) this.errors.call(phase, handler, [self, ...luaArgs]);
   }
 
-  /** The metatable every widget of class `type` shares. */
-  metatableOf(type: WidgetClass): LuaTableRef {
-    const existing = this.metatables.get(type);
+  /** The metatable every widget with prototype `prototype` shares. */
+  metatableOf(prototype: object | null): LuaTableRef {
+    const existing = this.metatables.get(prototype);
     if (existing !== undefined) return existing;
     const methods = this.lua.createTable();
-    const { prototype } = type;
     const names = modelMethodNames(prototype);
     const isA = (base: WidgetClass): boolean => prototype === base.prototype || prototype instanceof base;
     if (isA(Frame) || isA(AnimationGroup) || isA(Animation)) names.push(...this.scriptMethods.keys());
@@ -267,7 +262,7 @@ export class WidgetBinding implements ScriptHost {
     for (const name of names) this.lua.setField(methods, name, this.hostMethod(name));
     const metatable = this.lua.createTable();
     this.lua.setField(metatable, "__index", methods);
-    this.metatables.set(type, metatable);
+    this.metatables.set(prototype, metatable);
     return metatable;
   }
 

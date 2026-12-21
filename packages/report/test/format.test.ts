@@ -245,12 +245,51 @@ describe("addon scope", () => {
     expect(report.attached).toEqual([8]);
   });
 
+  it("finds the same overlaps, clipped and unresolved nodes among the addon's as the analysis of every node does", () => {
+    const mixed = snapshot(
+      frame(1, CLIENT, { name: "UIParent", rect: rect(0, 0, 1000, 800) }),
+      frame(2, CLIENT, { name: "ClientClip", parentId: 1, rect: rect(100, 100, 200, 200), clipsChildren: true }),
+      frame(3, ADDON, { name: "Clipped", parentId: 2, rect: rect(250, 150, 100, 50) }),
+      frame(4, ADDON, { name: "ClippedChild", parentId: 3, rect: rect(260, 160, 100, 20) }),
+      frame(5, CLIENT, { name: "ClientButton", parentId: 1, rect: rect(500, 500, 100, 100), mouseEnabled: true }),
+      frame(6, ADDON, { name: "Button", parentId: 1, rect: rect(550, 550, 100, 100), mouseEnabled: true }),
+      frame(7, ADDON, { name: "Other", parentId: 1, rect: rect(600, 600, 100, 100), mouseEnabled: true }),
+      frame(8, ADDON, { name: "Lost", parentId: 2 }),
+      frame(9, CLIENT, { name: "ClientLost", parentId: 1 }),
+      frame(10, CLIENT, { name: "ClientOff", parentId: 1, rect: rect(950, 0, 100, 10) }),
+      frame(11, ADDON, { name: "High", parentId: 1, rect: rect(600, 600, 50, 50), mouseEnabled: true, strata: "HIGH" }),
+    );
+    const scoped = buildReport({ ...input, scope: "addon", snapshot: mixed });
+    const everything = buildReport({ ...input, scope: "full", snapshot: mixed });
+    expect(scoped.overlaps).toEqual([{ a: 6, b: 7, intersection: rect(600, 600, 50, 50) }]);
+    expect(scoped.clipped).toEqual([{ node: 3, clippedBy: 2, visibleRect: rect(250, 150, 50, 50) }]);
+    expect(scoped.unresolved).toEqual([8]);
+    expect(everything.overlaps).toEqual([
+      { a: 5, b: 6, intersection: rect(550, 550, 50, 50) },
+      { a: 6, b: 7, intersection: rect(600, 600, 50, 50) },
+    ]);
+    expect(everything.clipped).toEqual([
+      { node: 3, clippedBy: 2, visibleRect: rect(250, 150, 50, 50) },
+      { node: 10, clippedBy: null, visibleRect: rect(950, 0, 50, 10) },
+    ]);
+    expect(everything.unresolved).toEqual([8, 9]);
+  });
+
   it("keeps every node with --full", () => {
     const report = buildReport({ ...input, scope: "full", snapshot: full });
     expect(report.snapshot).toEqual(full);
     expect(report.scope).toEqual({ kind: "full", context: [], leftOut: { client: 0, dependency: 0 } });
     expect(report.overlaps).toEqual([{ a: 3, b: 5, intersection: rect(100, 100, 200, 200) }]);
     expect(report.unresolved).toEqual([4, 6]);
+  });
+
+  it("lists the textures that could not be loaded, with the reason for each", () => {
+    const report = buildReport({ ...input, scope: "addon", snapshot: full });
+    const text = formatReport({ ...report, textureFailures: [{ texture: "Interface\\Buttons\\UI-Panel-Button-Up", reason: "answered 502: texture unavailable: build mismatch" }] });
+    expect(text).toContain(
+      ["Textures not loaded (1):", "- Interface\\Buttons\\UI-Panel-Button-Up: answered 502: texture unavailable: build mismatch"].join("\n"),
+    );
+    expect(formatReport(report)).not.toContain("Textures not loaded");
   });
 
   it("says what was left out, lists the images and attached frames first, and marks context nodes", () => {

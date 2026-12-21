@@ -94,8 +94,11 @@ export class ErrorLog {
   duringClient(action: () => void): void {
     const previous = this.inClient;
     this.inClient = true;
-    action();
-    this.inClient = previous;
+    try {
+      action();
+    } finally {
+      this.inClient = previous;
+    }
   }
 
   /** Records `message` raised from Lua with traceback `stack`, taking file and line from the message. */

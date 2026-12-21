@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -52,6 +52,8 @@ beforeAll(async () => {
   await write(join(code, "blizzard_two", "nested", "inner.toc"), "## Title: not a top-level TOC\n");
   await write(join(workDir, "outside.lua"), "secret\n");
   await symlink(join(workDir, "outside.lua"), join(code, "blizzard_two", "escape.lua"));
+  await write(join(workDir, "outside.toc"), "## Title: outside\n");
+  await symlink(join(workDir, "outside.toc"), join(code, "blizzard_two", "escape.toc"));
 });
 
 afterAll(async () => {
@@ -115,6 +117,65 @@ describe("client code routes", () => {
     }
   });
 
+  it("lists only the top level of each client addon folder for the TOCs", async () => {
+    const otherData = join(workDir, "locked-nested");
+    const locked = join(otherData, "Interface", "addons", "blizzard_three", "locked");
+    await write(join(otherData, "Interface", "addons", "blizzard_three", "blizzard_three.toc"), "Three.lua\n");
+    await write(join(locked, "deep.lua"), "Deep = true\n");
+    await chmod(locked, 0o000);
+    const server = await startPreviewServer({ addonsRoot, clientData: otherData, entry: FAKE_ENTRY });
+    try {
+      expect(await raw(server.url, "/client-tocs", { "x-preview-token": server.token })).toEqual({
+        status: 200,
+        body: JSON.stringify({ "__client__/blizzard_three/blizzard_three.toc": "Three.lua\n" }),
+      });
+    } finally {
+      await chmod(locked, 0o755);
+      await server.close();
+    }
+  });
+
+  it("answers with the failure when a client addon file cannot be read, and reads it again on the next request", async () => {
+    const otherData = join(workDir, "unreadable");
+    const file = join(otherData, "Interface", "addons", "blizzard_four", "four.lua");
+    await write(join(otherData, "Interface", "addons", "blizzard_four", "blizzard_four.toc"), "Four.lua\n");
+    await write(file, "Four = true\n");
+    await chmod(file, 0o000);
+    const server = await startPreviewServer({ addonsRoot, clientData: otherData, entry: FAKE_ENTRY });
+    const auth = { "x-preview-token": server.token };
+    try {
+      const failed = await raw(server.url, "/client-bundle?addons=blizzard_four", auth);
+      expect(failed.status).toBe(502);
+      expect(failed.body).toMatch(/^client code unavailable: .*EACCES/);
+      await chmod(file, 0o644);
+      const read = await raw(server.url, "/client-bundle?addons=blizzard_four", auth);
+      expect(read.status).toBe(200);
+      expect(JSON.parse(read.body)).toMatchObject({ "__client__/blizzard_four/four.lua": "Four = true\n" });
+    } finally {
+      await chmod(file, 0o644);
+      await server.close();
+    }
+  });
+
+  it("answers not found when the client data holds no addons, and with the failure when they cannot be read", async () => {
+    const empty = join(workDir, "no-addons");
+    const broken = join(workDir, "addons-not-a-directory");
+    await mkdir(empty, { recursive: true });
+    await write(join(broken, "Interface", "addons"), "not a directory");
+    for (const [data, expected] of [
+      [empty, { status: 404, body: "not found" }],
+      [broken, { status: 502, body: expect.stringMatching(/^client code unavailable: .*ENOTDIR/) }],
+    ] as const) {
+      const server = await startPreviewServer({ addonsRoot, clientData: data, entry: FAKE_ENTRY });
+      try {
+        expect(await raw(server.url, "/client-tocs", { "x-preview-token": server.token })).toEqual(expected);
+        expect(await raw(server.url, "/client-bundle?addons=blizzard_one", { "x-preview-token": server.token })).toEqual(expected);
+      } finally {
+        await server.close();
+      }
+    }
+  });
+
   it("answers not found when no client data was given", async () => {
     const server = await startPreviewServer({ addonsRoot, entry: FAKE_ENTRY });
     try {
@@ -155,13 +216,18 @@ describe("dependency folders", () => {
   beforeAll(async () => {
     root = join(workDir, "DepAddOns");
     await write(join(root, "Main", "Main.toc"), "## Dependencies: libone\n## OptionalDeps: LibTwo [AllowLoadGameType classic], Absent\nCore.lua\n");
-    await write(join(root, "Main", "Main_Vanilla.toc"), "## OptionalDeps: LibFlavor\n");
+    await write(join(root, "Main", "Main_Vanilla.toc"), "## OptionalDeps: LibFlavor, Pictures, Notes, LibSuffixed\n");
     await write(join(root, "LibOne", "LibOne.toc"), "## Dep: LibThree\n");
     await write(join(root, "LibOne", "LibOne.lua"), "One = 1\n");
     await write(join(root, "LibTwo", "LibTwo.toc"), "\n");
     await write(join(root, "LibThree", "LibThree.toc"), "## RequiredDeps: LibOne, LibLinked\n");
     await write(join(root, "LibFlavor", "LibFlavor.toc"), "\n");
     await write(join(root, "Unrelated", "Unrelated.toc"), "\n");
+    await write(join(root, "Pictures", "photo.png"), "private photo");
+    await write(join(root, "Notes", "Other.toc"), "\n");
+    await write(join(root, "Notes", "notes.txt"), "private notes");
+    await mkdir(join(root, "Notes", "Notes.toc"));
+    await write(join(root, "LibSuffixed", "libsuffixed_mainline.TOC"), "\n");
     await write(join(workDir, "linked", "LibLinked.toc"), "\n");
     await symlink(join(workDir, "linked"), join(root, "LibLinked"));
   });
@@ -177,6 +243,19 @@ describe("dependency folders", () => {
       expect(await raw(server.url, "/addons-list?prefix=Unrelated/", auth)).toEqual(forbidden);
       expect(await raw(server.url, "/addons/LibLinked/LibLinked.toc", auth)).toEqual(forbidden);
       expect(await raw(server.url, "/addons-list?prefix=Absent/", auth)).toEqual({ status: 200, body: "[]" });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("serves a named sibling only when it holds a TOC the game would load for its folder", async () => {
+    const server = await startPreviewServer({ addonsRoot: root, scope: "Main", entry: FAKE_ENTRY });
+    const auth = { "x-preview-token": server.token };
+    try {
+      for (const path of ["/addons/Pictures/photo.png", "/addons-list?prefix=Pictures/", "/addons-list?prefix=Pictures", "/addons/Notes/notes.txt", "/addons/Notes/Other.toc", "/addons-list?prefix=Notes/"]) {
+        expect(await raw(server.url, path, auth)).toEqual(forbidden);
+      }
+      expect(await raw(server.url, "/addons-list?prefix=LibSuffixed/", auth)).toEqual({ status: 200, body: JSON.stringify(["LibSuffixed/libsuffixed_mainline.TOC"]) });
     } finally {
       await server.close();
     }

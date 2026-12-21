@@ -2,6 +2,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ClientTableUnavailableError, Db2FormatError } from "../src/errors.ts";
+import * as extract from "../src/index.ts";
 import { extractClientData, InstallNotFoundError, ProductNotFoundError } from "../src/index.ts";
 
 let root: string;
@@ -32,5 +34,9 @@ describe("extractClientData errors", () => {
     expect(failure).toBeInstanceOf(ProductNotFoundError);
     expect((failure as ProductNotFoundError).available).toEqual(["wow_classic_era", "wow"]);
     expect((failure as ProductNotFoundError).message).toContain("wow_classic_era, wow");
+  });
+
+  it("exports the client table errors extractClientData throws", () => {
+    expect(extract).toMatchObject({ ClientTableUnavailableError, Db2FormatError });
   });
 });

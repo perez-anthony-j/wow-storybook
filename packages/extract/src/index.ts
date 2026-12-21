@@ -6,6 +6,8 @@ export { InstallTextures, TEXTURE_INDEX_FILE } from "./texture.ts";
 export type { ApiNames, NamespaceApi } from "./api-names.ts";
 export {
   ArchiveReaderError,
+  ClientTableUnavailableError,
+  Db2FormatError,
   InstallMismatchError,
   InstallNotFoundError,
   ManifestNotFoundError,

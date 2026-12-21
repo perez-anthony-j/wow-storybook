@@ -1,11 +1,4 @@
-import type { AddonFiles } from "@wow-storybook/contracts";
-
-/**
- * TOC file names the loader accepts, most specific first. The client picks a
- * flavor-suffixed TOC over the plain one; which suffixes this client honours
- * is unverified.
- */
-export const TOC_SUFFIXES = ["_Forever", "-Forever", "_Camelot", "_Mainline", "-Mainline", ""] as const;
+import { TOC_SUFFIXES, tocDependencyKind, tocDirective, tocNames, type AddonFiles } from "@wow-storybook/contracts";
 
 /** The text locale of the client the preview stands in for. */
 export const TEXT_LOCALE = "enUS";
@@ -42,7 +35,6 @@ export interface Toc {
   readonly problems: readonly TocProblem[];
 }
 
-const DIRECTIVE = /^##\s*([^:]+?)\s*:\s*(.*?)\s*$/;
 const TRAILING_CONDITIONS = /(?:\s*\[[^\]]*\])+\s*$/;
 const CONDITION = /\[\s*([^\s\]]+)\s*([^\]]*)\]/g;
 const PATH_TOKEN = /\[(family|game)\]/gi;
@@ -114,13 +106,6 @@ function directiveValue(value: string): string | null {
   return outcomes.every((holds) => holds) ? value.replace(TRAILING_CONDITIONS, "") : null;
 }
 
-function names(value: string): string[] {
-  return value
-    .split(",")
-    .map((name) => name.trim())
-    .filter((name) => name !== "");
-}
-
 export function parseToc(path: string, text: string): Toc {
   const metadata = new Map<string, string>();
   const files: string[] = [];
@@ -129,15 +114,14 @@ export function parseToc(path: string, text: string): Toc {
   const problems: TocProblem[] = [];
   for (const [index, raw] of text.split(/\r?\n/).entries()) {
     const line = raw.trim();
-    const directive = DIRECTIVE.exec(line);
+    const directive = tocDirective(line);
     if (directive !== null) {
-      const [, rawKey = "", rawValue = ""] = directive;
-      const key = rawKey.toLowerCase();
-      const value = directiveValue(rawValue);
+      const value = directiveValue(directive.value);
       if (value === null) continue;
-      metadata.set(key, value);
-      if (key.startsWith("dep") || key.startsWith("requireddep")) dependencies.push(...names(value));
-      else if (key.startsWith("optionaldep")) optionalDependencies.push(...names(value));
+      metadata.set(directive.key, value);
+      const kind = tocDependencyKind(directive.key);
+      if (kind === "required") dependencies.push(...tocNames(value));
+      else if (kind === "optional") optionalDependencies.push(...tocNames(value));
     } else if (line !== "" && !line.startsWith("#") && conditionsHold(line, index + 1, problems)) {
       files.push(
         line
@@ -165,11 +149,7 @@ export function loadsInThisClient(toc: Toc): boolean {
 /** The comma-separated names of a list field such as `SavedVariables`. */
 export function tocList(toc: Toc, key: string): string[] {
   const value = toc.metadata.get(key.toLowerCase());
-  if (value === undefined) return [];
-  return value
-    .split(",")
-    .map((name) => name.trim())
-    .filter((name) => name !== "");
+  return value === undefined ? [] : tocNames(value);
 }
 
 /**

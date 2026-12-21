@@ -1,11 +1,7 @@
+import type { UiColor } from "@wow-storybook/contracts";
 import { readDb2 } from "./db2.ts";
 
 export const GLOBAL_COLOR_FILE_ID = 4328468;
-
-export interface UiColor {
-  baseTag: string;
-  color: { r: number; g: number; b: number; a: number };
-}
 
 export function parseUiColors(data: Buffer): UiColor[] {
   const seen = new Set<string>();

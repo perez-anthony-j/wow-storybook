@@ -13,6 +13,7 @@ import {
   type LuaValue,
   type NodeOwner,
   type PreviewResult,
+  type UiColor,
 } from "@wow-storybook/contracts";
 import { PREVIEW_BOOTSTRAP_LUA } from "../binding/bootstrap.ts";
 import { ErrorLog, NotModelledLog, isClientFile } from "../binding/errors.ts";
@@ -58,12 +59,6 @@ export interface PreviewOptions {
   uiColors?: readonly UiColor[];
   /** The client's atlases by lower-case name; with them `SetAtlas` draws from the atlas sheet and `C_Texture.GetAtlasInfo` returns the client's values. */
   atlases?: Atlases;
-}
-
-/** One of the client's UI colours: the global name the client gives it and its components. */
-export interface UiColor {
-  readonly baseTag: string;
-  readonly color: { readonly r: number; readonly g: number; readonly b: number; readonly a: number };
 }
 
 const UI_COLORS_LUA = `
@@ -494,8 +489,8 @@ class Session implements PreviewSession {
     lua.setField(widget, "IsWidget", lua.createFunction("IsWidget", (value) => widgets.isWidget(value)));
     lua.setField(widget, "IsFrameWidget", lua.createFunction("IsFrameWidget", (value) => (widgets.regionOf(value)?.asFrame() ?? null) !== null));
     lua.setGlobal("C_Widget", widget);
-    lua.setGlobal("GetFrameMetatable", lua.createFunction("GetFrameMetatable", () => widgets.metatableOf(Frame)));
-    lua.setGlobal("GetButtonMetatable", lua.createFunction("GetButtonMetatable", () => widgets.metatableOf(Button)));
+    lua.setGlobal("GetFrameMetatable", lua.createFunction("GetFrameMetatable", () => widgets.metatableOf(Frame.prototype)));
+    lua.setGlobal("GetButtonMetatable", lua.createFunction("GetButtonMetatable", () => widgets.metatableOf(Button.prototype)));
     this.installInputGlobals();
     this.installAddOns();
   }

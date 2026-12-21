@@ -1,4 +1,5 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import type { Dirent } from "node:fs";
 import { access, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
@@ -7,7 +8,9 @@ import { dirname, extname, isAbsolute, join, posix, relative, resolve, sep } fro
 import { fileURLToPath } from "node:url";
 import { createServer as createViteServer } from "vite";
 import type { ViteDevServer } from "vite";
-import { CLIENT_ADDONS_DIRECTORY, SHIPPED_FAKES_DIRECTORY } from "@wow-storybook/contracts";
+import { CLIENT_ADDONS_DIRECTORY, SHIPPED_FAKES_DIRECTORY, TextureIndexSchema } from "@wow-storybook/contracts";
+import { TEXTURE_INDEX_FILE } from "@wow-storybook/extract";
+import { isWithin } from "./containment.ts";
 import { dependencyFolders } from "./dependencies.ts";
 
 const RENDERER_ROOT = fileURLToPath(new URL("../../renderer", import.meta.url));
@@ -17,7 +20,6 @@ const CLIENT_CONTENT_TYPES: Record<string, string> = { ".ttf": "font/ttf", ".png
 const DEFAULT_ENTRY = "/src/entry.ts";
 const CLIENT_CODE_DIRECTORY = join("Interface", "addons");
 const CLIENT_CODE_FILE = /\.(?:lua|xml|toc)$/i;
-const TEXTURE_INDEX_FILE = "texture-index.json";
 const TEXTURES_DIRECTORY = "textures";
 const FILE_DATA_ID = /^\d{1,10}$/;
 const UNSAFE_GAME_PATH = /[\0:]|^\/|(^|\/)\.{0,2}(\/|$)/;
@@ -75,11 +77,6 @@ function insideRoot(root: string, path: string): string | null {
   return offset === ".." || offset.startsWith(`..${sep}`) || isAbsolute(offset) ? null : target;
 }
 
-function isWithin(directory: string, target: string): boolean {
-  const offset = relative(directory, target);
-  return offset === "" || !(offset === ".." || offset.startsWith(`..${sep}`) || isAbsolute(offset));
-}
-
 function withinScope(access: AddonAccess, real: string): boolean {
   return access.realScopes.some((scope) => isWithin(scope, real));
 }
@@ -90,17 +87,20 @@ function canonicalFolder(access: AddonAccess, path: string): string {
   return folder === undefined ? path : [folder, ...rest].join("/");
 }
 
+async function listedFile(access: AddonAccess, path: string, entry: Dirent): Promise<string[]> {
+  if (entry.isSymbolicLink()) {
+    const real = await realpath(path).catch(() => null);
+    if (real === null || !withinScope(access, real) || !(await stat(real)).isFile()) return [];
+  }
+  return [access.prefix + relative(access.root, path).split(sep).join(posix.sep)];
+}
+
 async function listFiles(access: AddonAccess, directory: string): Promise<string[]> {
   const entries = await readdir(directory, { withFileTypes: true });
   const nested = await Promise.all(
-    entries.map(async (entry) => {
+    entries.map((entry) => {
       const path = resolve(directory, entry.name);
-      if (entry.isDirectory()) return listFiles(access, path);
-      if (entry.isSymbolicLink()) {
-        const real = await realpath(path).catch(() => null);
-        if (real === null || !withinScope(access, real) || !(await stat(real)).isFile()) return [];
-      }
-      return [access.prefix + relative(access.root, path).split(sep).join(posix.sep)];
+      return entry.isDirectory() ? listFiles(access, path) : listedFile(access, path, entry);
     }),
   );
   return nested.flat();
@@ -146,59 +146,85 @@ async function readBundle(access: AddonAccess, paths: readonly string[]): Promis
   return JSON.stringify(Object.fromEntries(paths.map((path, index) => [path, texts[index]])));
 }
 
+type ClientCodeAnswer = { readonly json: string } | "forbidden" | "missing";
+
 /**
- * The client's addons as JSON objects from path to text: every top-level
- * TOC, or every Lua, XML and TOC file of the named addon folders. Bodies are
- * built once per server. Null when the client data holds no addons, and
- * `"forbidden"` when a name is not one of its addon folders.
+ * The client's addons as JSON objects from path to text: every TOC directly
+ * in an addon folder, or every Lua, XML and TOC file of the named addon
+ * folders. The addon folders are listed and each body is built once per
+ * server, unless reading them fails. Missing when the client data holds no
+ * addons directory, and forbidden when a name is not one of its addon
+ * folders.
  */
 class ClientCode {
-  private readonly code: Promise<{ access: AddonAccess; folders: ReadonlySet<string> } | null>;
+  private readonly root: string;
+  private code: Promise<{ access: AddonAccess; folders: ReadonlySet<string> } | null> | null = null;
   private readonly bodies = new Map<string, Promise<string>>();
 
   constructor(clientData: string) {
-    const root = resolve(clientData, CLIENT_CODE_DIRECTORY);
-    this.code = Promise.all([realpath(root), readdir(root, { withFileTypes: true })]).then(
+    this.root = resolve(clientData, CLIENT_CODE_DIRECTORY);
+  }
+
+  async tocs(): Promise<ClientCodeAnswer> {
+    const code = await this.load();
+    if (code === null) return "missing";
+    const json = await this.cached("", async () => {
+      const lists = await Promise.all(
+        [...code.folders].map(async (folder) => {
+          const directory = resolve(code.access.root, folder);
+          const entries = await readdir(directory, { withFileTypes: true });
+          const tocs = entries.filter((entry) => !entry.isDirectory() && entry.name.toLowerCase().endsWith(".toc"));
+          return Promise.all(tocs.map((entry) => listedFile(code.access, resolve(directory, entry.name), entry)));
+        }),
+      );
+      return readBundle(code.access, lists.flat(2));
+    });
+    return { json };
+  }
+
+  async bundle(folders: readonly string[]): Promise<ClientCodeAnswer> {
+    const code = await this.load();
+    if (code === null) return "missing";
+    if (!folders.every((folder) => code.folders.has(folder))) return FORBIDDEN;
+    const json = await this.cached([...folders].sort().join(","), async () => {
+      const lists = await Promise.all(folders.map((folder) => listFiles(code.access, resolve(code.access.root, folder))));
+      return readBundle(code.access, lists.flat().filter((path) => CLIENT_CODE_FILE.test(path)));
+    });
+    return { json };
+  }
+
+  private load(): Promise<{ access: AddonAccess; folders: ReadonlySet<string> } | null> {
+    const { root } = this;
+    this.code ??= Promise.all([realpath(root), readdir(root, { withFileTypes: true })]).then(
       ([realScope, entries]) => ({
         access: { root, realScopes: [realScope], prefix: `${CLIENT_ADDONS_DIRECTORY}/` },
         folders: new Set(entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name)),
       }),
-      () => null,
+      (error: unknown) => {
+        if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+        this.code = null;
+        throw error;
+      },
     );
-  }
-
-  async tocs(): Promise<string | null> {
-    const code = await this.code;
-    if (code === null) return null;
-    return this.cached("", async () => {
-      const lists = await Promise.all([...code.folders].map((folder) => listFiles(code.access, resolve(code.access.root, folder))));
-      const tocs = lists.flat().filter((path) => path.split("/").length === 3 && path.toLowerCase().endsWith(".toc"));
-      return readBundle(code.access, tocs);
-    });
-  }
-
-  async bundle(folders: readonly string[]): Promise<string | "forbidden" | null> {
-    const code = await this.code;
-    if (code === null) return null;
-    if (!folders.every((folder) => code.folders.has(folder))) return FORBIDDEN;
-    return this.cached([...folders].sort().join(","), async () => {
-      const lists = await Promise.all(folders.map((folder) => listFiles(code.access, resolve(code.access.root, folder))));
-      return readBundle(code.access, lists.flat().filter((path) => CLIENT_CODE_FILE.test(path)));
-    });
+    return this.code;
   }
 
   private cached(key: string, build: () => Promise<string>): Promise<string> {
-    const body = this.bodies.get(key) ?? build();
+    const existing = this.bodies.get(key);
+    if (existing !== undefined) return existing;
+    const body = build();
     this.bodies.set(key, body);
+    body.catch(() => this.bodies.delete(key));
     return body;
   }
 }
 
-async function serveClientCode(body: Promise<string | null>, response: ServerResponse): Promise<void> {
-  const text = await body;
-  if (text === null) return send(response, 404, "not found");
-  if (text === FORBIDDEN) return send(response, 403, FORBIDDEN);
-  send(response, 200, text, "application/json");
+async function serveClientCode(answer: Promise<ClientCodeAnswer>, response: ServerResponse): Promise<void> {
+  const code = await answer.catch((error: unknown) => new Error(`client code unavailable: ${error instanceof Error ? error.message : String(error)}`));
+  if (code instanceof Error) return send(response, 502, code.message);
+  if (code === FORBIDDEN) return send(response, 403, FORBIDDEN);
+  if (code === "missing") return send(response, 404, "not found");
+  send(response, 200, code.json, "application/json");
 }
 
 async function serveClientFile(access: AddonAccess, path: string, response: ServerResponse): Promise<void> {
@@ -264,7 +290,7 @@ class ClientTextures {
 
   private loadIndex() {
     this.index ??= readFile(join(this.clientData, TEXTURE_INDEX_FILE), "utf8").then((text) => {
-      const entries = Object.entries(JSON.parse(text) as Record<string, number>);
+      const entries = Object.entries(TextureIndexSchema.parse(JSON.parse(text)));
       return { byPath: new Map(entries), byId: new Map(entries.map(([path, id]) => [id, path])) };
     });
     return this.index;
@@ -387,7 +413,8 @@ export async function startPreviewServer(options: PreviewServerOptions): Promise
     const url = new URL(rawTarget, "http://localhost");
     if (rawPath.startsWith("/client/")) {
       const path = decodePath(rawPath.slice("/client/".length));
-      if (client === null || path === null || !matchesToken(url.searchParams.get("token") ?? "", token)) return send(response, 403, FORBIDDEN);
+      if (path === null || !matchesToken(url.searchParams.get("token") ?? "", token)) return send(response, 403, FORBIDDEN);
+      if (client === null) return send(response, 404, "not found");
       return serveClientFile(client, path, response);
     }
     if (rawPath === "/client-tocs" || rawPath === "/client-bundle") {

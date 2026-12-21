@@ -50,6 +50,14 @@ async function writeInto(root: string, relative: string, data: Buffer | string):
   await writeFile(file, data);
 }
 
+function readTable(reader: ArchiveReader, name: string, fileDataId: number): Buffer {
+  const data = reader.read(fileDataId);
+  if (data === null) {
+    throw new ClientTableUnavailableError(name, fileDataId);
+  }
+  return data;
+}
+
 export async function extractClientData(options: ExtractOptions): Promise<Manifest> {
   const { installDir, product, outDir } = options;
   const progress = options.onProgress ?? (() => undefined);
@@ -135,27 +143,14 @@ export async function extractClientData(options: ExtractOptions): Promise<Manife
     await writeInto(staged, API_NAMES_FILE, `${JSON.stringify(api, null, 2)}\n`);
     const apiDocs = parseApiDocs(apiDocTables);
     await writeInto(staged, API_DOCS_FILE, JSON.stringify(apiDocs.docs));
-    const globalStringsData = reader.read(GLOBAL_STRINGS_FILE_ID);
-    if (globalStringsData === null) {
-      throw new ClientTableUnavailableError("GlobalStrings.db2", GLOBAL_STRINGS_FILE_ID);
-    }
-    const globalStrings = parseGlobalStrings(globalStringsData);
+    const globalStrings = parseGlobalStrings(readTable(reader, "GlobalStrings.db2", GLOBAL_STRINGS_FILE_ID));
     await writeInto(staged, GLOBAL_STRINGS_FILE, JSON.stringify(globalStrings));
-    const uiColorsData = reader.read(GLOBAL_COLOR_FILE_ID);
-    if (uiColorsData === null) {
-      throw new ClientTableUnavailableError("GlobalColor.db2", GLOBAL_COLOR_FILE_ID);
-    }
-    const uiColors = parseUiColors(uiColorsData);
+    const uiColors = parseUiColors(readTable(reader, "GlobalColor.db2", GLOBAL_COLOR_FILE_ID));
     await writeInto(staged, UI_COLORS_FILE, JSON.stringify(uiColors));
-    const atlasData = reader.read(UI_TEXTURE_ATLAS_FILE_ID);
-    if (atlasData === null) {
-      throw new ClientTableUnavailableError("UiTextureAtlas.db2", UI_TEXTURE_ATLAS_FILE_ID);
-    }
-    const memberData = reader.read(UI_TEXTURE_ATLAS_MEMBER_FILE_ID);
-    if (memberData === null) {
-      throw new ClientTableUnavailableError("UiTextureAtlasMember.db2", UI_TEXTURE_ATLAS_MEMBER_FILE_ID);
-    }
-    const atlases = parseAtlases(atlasData, memberData);
+    const atlases = parseAtlases(
+      readTable(reader, "UiTextureAtlas.db2", UI_TEXTURE_ATLAS_FILE_ID),
+      readTable(reader, "UiTextureAtlasMember.db2", UI_TEXTURE_ATLAS_MEMBER_FILE_ID),
+    );
     await writeInto(staged, ATLASES_FILE, JSON.stringify(atlases));
     await writeInto(staged, TEXTURE_INDEX_FILE, JSON.stringify(textureIndex));
 
