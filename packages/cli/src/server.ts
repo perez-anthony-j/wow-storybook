@@ -160,7 +160,7 @@ export async function startPreviewServer(options: PreviewServerOptions): Promise
     appType: "custom",
     logLevel: "warn",
     configFile: false,
-    server: { middlewareMode: true, hmr: false, watch: null, fs: { allow: [WORKSPACE_ROOT] } },
+    server: { middlewareMode: true, hmr: false, watch: null, cors: false, fs: { allow: [join(WORKSPACE_ROOT, "packages"), join(WORKSPACE_ROOT, "node_modules")] } },
     optimizeDeps: { noDiscovery: true, include: ["wasmoon-lua5.1"] },
   });
   const handle = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {

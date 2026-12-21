@@ -197,6 +197,20 @@ describe("shipped fakes and client data routes", () => {
     }
   });
 
+  it("does not serve workspace files outside the packages through Vite, and sends no CORS headers", async () => {
+    const workspace = fileURLToPath(new URL("../../..", import.meta.url));
+    const server = await startPreviewServer({ addonsRoot, entry: FAKE_ENTRY });
+    try {
+      const outside = await fetch(`${server.url}/@fs${workspace}package.json`, { headers: { origin: "http://localhost:3000" } });
+      expect(outside.status).toBe(403);
+      const inside = await fetch(`${server.url}/@fs${workspace}packages/renderer/src/order.ts`, { headers: { origin: "http://localhost:3000" } });
+      expect(inside.status).toBe(200);
+      expect(inside.headers.get("access-control-allow-origin")).toBeNull();
+    } finally {
+      await server.close();
+    }
+  });
+
   it("refuses the client route when no client data was given", async () => {
     const server = await startPreviewServer({ addonsRoot, entry: FAKE_ENTRY });
     try {
