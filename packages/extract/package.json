@@ -1,0 +1,11 @@
+{
+  "name": "@wow-storybook/extract",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "bin": { "extract": "./src/main.ts" },
+  "dependencies": {
+    "@jamiephan/casclib": "1.0.0"
+  }
+}

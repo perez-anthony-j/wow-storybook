@@ -1,0 +1,8 @@
+local frame = CreateFrame("Frame", "ItemAddonFrame", UIParent)
+local label = frame:CreateFontString("ItemAddonLabel")
+label:SetFont("Fonts\\FRIZQT__.TTF", 12)
+frame:RegisterEvent("PLAYER_LOGIN")
+frame:SetScript("OnEvent", function()
+  local name = C_Item.GetItemInfo(6948)
+  label:SetText(name)
+end)
