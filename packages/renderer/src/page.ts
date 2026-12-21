@@ -3,6 +3,7 @@ import { CLIENT_FONT_FILES, createDomTextMeasurer, defaultFontFamilyFor, loadFon
 import { clientLoadOrder, type TextMeasurer } from "@wow-storybook/engine";
 import { paintSnapshot } from "./paint.ts";
 import type { PaintOptions } from "./paint.ts";
+import { loadTextures } from "./textures.ts";
 
 const API_DOCS_FILE = "api-docs.json";
 
@@ -89,8 +90,8 @@ async function fetchApiDocs(origin: string, token: string): Promise<ApiDocs | nu
 
 /**
  * Loads the client fonts the server has, runs the addon named by the page's
- * query string, paints the result into `container` and publishes the
- * outcome on `window.__preview`.
+ * query string, loads the textures its snapshot names, paints the result
+ * into `container` and publishes the outcome on `window.__preview`.
  */
 export async function startPreviewPage(dependencies: PageDependencies, container: HTMLElement): Promise<void> {
   const query = new URLSearchParams(window.location.search);
@@ -112,7 +113,8 @@ export async function startPreviewPage(dependencies: PageDependencies, container
       story: query.get("story"),
       ...(apiDocs === null ? {} : { apiDocs }),
     });
-    paintSnapshot(result.snapshot, container, dependencies.paint);
+    const textures = await loadTextures(result.snapshot, files, origin, token);
+    paintSnapshot(result.snapshot, container, { resolveTexture: (name) => textures.get(name) ?? null, ...dependencies.paint });
     window.__preview = { status: "ready", result };
   } catch (error) {
     window.__preview = { status: "failed", result: null, message: error instanceof Error ? error.message : String(error) };

@@ -86,7 +86,7 @@ async function listFiles(access: AddonAccess, directory: string): Promise<string
   return nested.flat();
 }
 
-function send(response: ServerResponse, status: number, body: string, type = "text/plain; charset=utf-8"): void {
+function send(response: ServerResponse, status: number, body: string | Buffer, type = "text/plain; charset=utf-8"): void {
   response.writeHead(status, { "content-type": type });
   response.end(body);
 }
@@ -104,7 +104,7 @@ async function serveAddonFile(access: AddonAccess, path: string, response: Serve
   if (real === "forbidden") return send(response, 403, FORBIDDEN);
   if (real === "missing") return send(response, 404, "not found");
   try {
-    send(response, 200, await readFile(real, "utf8"));
+    send(response, 200, await readFile(real));
   } catch {
     send(response, 404, "not found");
   }

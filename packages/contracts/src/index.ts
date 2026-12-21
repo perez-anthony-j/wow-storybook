@@ -69,6 +69,12 @@ export const LineGeometrySchema = z.object({
 });
 export type LineGeometry = z.infer<typeof LineGeometrySchema>;
 
+export const BlendModeSchema = z.enum(["DISABLE", "BLEND", "ALPHAKEY", "ADD", "MOD"]);
+export type BlendMode = z.infer<typeof BlendModeSchema>;
+
+export const WrapModeSchema = z.enum(["CLAMP", "REPEAT", "MIRROR", "CLAMPTOBLACK", "CLAMPTOBLACKADDITIVE", "CLAMPTOWHITE"]);
+export type WrapMode = z.infer<typeof WrapModeSchema>;
+
 /**
  * A frame or region after layout. `rect` is null when the anchors do not
  * resolve to a rectangle, which the client reports as a nil `GetRect()`.
@@ -81,6 +87,10 @@ export type LineGeometry = z.infer<typeof LineGeometrySchema>;
  * are the size of the rendered text in screen UI units, which can be smaller
  * than `rect`. `texCoords` is the eight-value form in the
  * order upper-left, lower-left, upper-right, lower-right, each as x then y.
+ * The optional texture fields are what `GetHorizTile`, `GetVertTile`, the
+ * wrap modes given to `SetTexture`, `GetBlendMode`, `GetDesaturation` and
+ * `GetRotation` (radians, counter-clockwise) report; absent means the
+ * client default: no tiling, `CLAMP`, `BLEND`, 0 and 0.
  */
 export const FrameNodeSchema = z.object({
   id: z.number().int(),
@@ -116,6 +126,13 @@ export const FrameNodeSchema = z.object({
     .nullable(),
   vertexColor: ColorSchema.nullable(),
   line: LineGeometrySchema.nullable(),
+  horizTile: z.boolean().optional(),
+  vertTile: z.boolean().optional(),
+  horizWrap: WrapModeSchema.optional(),
+  vertWrap: WrapModeSchema.optional(),
+  blendMode: BlendModeSchema.optional(),
+  desaturation: z.number().optional(),
+  rotation: z.number().optional(),
 });
 export type FrameNode = z.infer<typeof FrameNodeSchema>;
 
