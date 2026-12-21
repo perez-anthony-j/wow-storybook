@@ -842,8 +842,27 @@ export abstract class TextureBase extends LayeredRegion {
 }
 
 export class Texture extends TextureBase {
+  private placement: { owner: Region; place: (width: number, height: number) => ScreenRect | null } | null = null;
+
   protected objectTypes(): ObjectTypes {
     return TEXTURE_TYPES;
+  }
+
+  /** Hands the texture's rectangle to `owner`, which computes it from the texture's own size: a slider's thumb or a status bar's bar. */
+  placeWith(owner: Region, place: (width: number, height: number) => ScreenRect | null): void {
+    this.placement = { owner, place };
+    this.system.invalidate();
+  }
+
+  protected override anchorTargets(): Region[] {
+    return this.placement === null ? super.anchorTargets() : [this.placement.owner];
+  }
+
+  protected override solve(): ScreenRect | null {
+    if (this.placement === null) return super.solve();
+    const scale = this.GetEffectiveScale();
+    const width = this.intrinsicWidth() * scale;
+    return this.placement.place(width, this.intrinsicHeight(width) * scale);
   }
 }
 

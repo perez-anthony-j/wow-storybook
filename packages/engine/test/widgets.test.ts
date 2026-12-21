@@ -524,6 +524,23 @@ describe("Slider", () => {
     expect(session.result().errors).toEqual([]);
   });
 
+  it("takes a texture object as the thumb and moves it along the track", async () => {
+    const session = await run(
+      ...SLIDER,
+      "local thumb = s:CreateTexture(nil, 'OVERLAY')",
+      "thumb:SetSize(10, 20)",
+      "thumb:SetColorTexture(1, 0, 0, 1)",
+      "s:SetThumbTexture(thumb)",
+      "s:SetMinMaxValues(0, 10)",
+      "s:SetValue(5)",
+      "print(s:GetThumbTexture() == thumb, thumb:GetLeft(), thumb:GetBottom())",
+      "s:SetValue(10)",
+      "print(thumb:GetLeft())",
+    );
+    expect(session.printed).toEqual(["true 45 0", "90"]);
+    expect(session.result().errors).toEqual([]);
+  });
+
   it("refuses to anchor to its own thumb", async () => {
     const session = await run(
       ...SLIDER,
@@ -582,6 +599,21 @@ describe("StatusBar", () => {
       "print(t:GetBottom(), t:GetHeight())",
     );
     expect(session.printed).toEqual(["30 50 10", "180 50 REVERSE", "105 50"]);
+  });
+
+  it("takes a texture object as the bar and sizes it to the value", async () => {
+    const session = await run(
+      ...BAR,
+      "bar:SetSize(200, 10)",
+      "local t = bar:CreateTexture(nil, 'ARTWORK')",
+      "t:SetColorTexture(0, 1, 0, 1)",
+      "bar:SetStatusBarTexture(t)",
+      "bar:SetMinMaxValues(0, 4)",
+      "bar:SetValue(1)",
+      "print(bar:GetStatusBarTexture() == t, t:GetWidth(), t:GetHeight())",
+    );
+    expect(session.printed).toEqual(["true 50 10"]);
+    expect(session.result().errors).toEqual([]);
   });
 
   it("tints the bar texture with SetStatusBarColor, before or after the texture exists", async () => {
