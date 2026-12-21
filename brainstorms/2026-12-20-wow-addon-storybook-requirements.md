@@ -8,7 +8,7 @@ title: WoW addon preview tool requirements
 
 ## Summary
 
-An open-source tool that loads a WoW Forever addon outside the game and runs a story script to put it in a chosen state. One command gives an agent a screenshot and a layout report. A browser view gives a human live reload, working interaction, and a frame inspector. A companion addon records real frame positions in game so the preview's layout can be checked against the client.
+An open-source tool that loads a WoW Forever addon outside the game and runs a story script to put it in a chosen state. One command gives an agent a screenshot and a layout report. A browser view gives a human live reload, working interaction, and a frame inspector.
 
 ---
 
@@ -27,16 +27,16 @@ The bugs that survive until the game is running are layout bugs: labels overlapp
 - **A story is the whole addon plus a setup script.** WoW addons build UI imperatively at load time, so there is no component to mount alone. The tool loads the addon as the game does, then a story script drives it into a state.
 - **Agent command before browser polish.** The command returning a screenshot and layout report is the first slice built. It changes the agent workflow before any browser UI exists.
 - **Client data comes from the user's install.** Blizzard templates, art, and API names are extracted locally and never stored in the repository. This keeps the project publishable and makes patch updates a re-run of one command.
-- **Fidelity is measured, not asserted.** Recordings of real in-game frame positions are the reference the preview is compared against.
+- **Fidelity is measured, not asserted.** While the engine is developed, recordings of real in-game frame positions are the reference its layout is compared against. This is a maintainer check, not a user workflow (decided 2026-12-21).
 
 ---
 
 ## Actors
 
-- A1. Addon author: writes addons and stories, reviews UI in the browser, records in-game layouts.
+- A1. Addon author: writes addons and stories, reviews UI in the browser.
 - A2. Coding agent: edits addon code, runs the preview command, reads the screenshot and report, writes addon-specific fakes.
 - A3. Preview tool: loads addons, runs stories, renders, reports.
-- A4. Companion addon: runs inside the real client and records frame layout for a story.
+- A4. Companion addon: a maintainer tool that runs inside the real client and records frame layout. Users are not asked to install it.
 
 ---
 
@@ -75,11 +75,11 @@ The bugs that survive until the game is running are layout bugs: labels overlapp
 - R17. Selecting a frame shows its name, anchors, size, and parent chain.
 - R18. Lua errors appear in an error panel alongside the preview.
 
-**In-game truth check**
+**In-game truth check (maintainer tool, not part of the user workflow)**
 
 - R19. A companion addon records the real position and size of every frame for a story inside the game client.
 - R20. The tool compares a recording to its own layout for the same story and reports each difference.
-- R21. Recordings can be committed and shared so they act as regression checks for a client build.
+- R21. Dropped 2026-12-21. Users do not make or share recordings.
 
 **Client data and distribution**
 
@@ -113,12 +113,12 @@ The bugs that survive until the game is running are layout bugs: labels overlapp
   - **Outcome:** A1 iterates without copying files to the install or reloading the game.
   - **Covered by:** R15, R16, R17, R18
 
-- F4. Truth check
-  - **Trigger:** A1 wants to know whether the preview matches the game for a story.
-  - **Actors:** A1, A3, A4
-  - **Steps:** A1 runs the story in the game with A4 installed. A4 records the frame layout. A1 hands the recording to A3. A3 reports the differences.
+- F4. Truth check (maintainers only)
+  - **Trigger:** A maintainer wants to know whether the engine matches the game for a story.
+  - **Actors:** maintainer, A3, A4
+  - **Steps:** The maintainer runs the story in the game with A4 installed. A4 records the frame layout. The maintainer hands the recording to A3. A3 reports the differences.
   - **Outcome:** Layout drift between preview and game is a list of named frames with numbers.
-  - **Covered by:** R19, R20, R21
+  - **Covered by:** R19, R20
 
 - F5. Setup and patch update
   - **Trigger:** First install, or a game patch.
@@ -143,7 +143,6 @@ The bugs that survive until the game is running are layout bugs: labels overlapp
 
 - The author's own WoW Forever addons render through the agent command with only shipped fakes and addon-local fakes.
 - An agent finds and fixes an overlap or anchoring defect using only the command's output.
-- For stories with recordings, the comparison reports no layout differences beyond an agreed tolerance.
 - A second addon author on WoW Forever gets a first preview from the documentation alone.
 
 ---
