@@ -29,7 +29,7 @@ check: test typecheck no-client-files
 
 # Render an addon to a screenshot and a layout report; extra arguments go to the preview command
 preview addon *args:
-    node packages/cli/src/main.ts preview "{{ addon }}" {{ args }}
+    node packages/cli/src/main.ts preview "{{ addon }}" --install "{{ wow_install }}" {{ args }}
 
 # Regenerate client-data from the WoW install at $WOW_INSTALL
 extract *args:
