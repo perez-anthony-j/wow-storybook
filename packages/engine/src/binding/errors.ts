@@ -1,4 +1,13 @@
-import type { LuaCallResult, LuaErrorRecord, LuaFunctionRef, LuaRuntime, LuaValue, NotModelled } from "@wow-storybook/contracts";
+import {
+  CLIENT_ADDONS_DIRECTORY,
+  SHIPPED_FAKES_DIRECTORY,
+  type LuaCallResult,
+  type LuaErrorRecord,
+  type LuaFunctionRef,
+  type LuaRuntime,
+  type LuaValue,
+  type NotModelled,
+} from "@wow-storybook/contracts";
 
 export type Phase = LuaErrorRecord["phase"];
 type LuaError = NonNullable<LuaCallResult["error"]>;
@@ -6,6 +15,11 @@ type LuaError = NonNullable<LuaCallResult["error"]>;
 const POSITION = /^(.+?):(\d+): /s;
 const NIL_ACCESS = /attempt to (call|index) (global|field|method|local|upvalue) '([^']+)' \(a nil value\)/;
 const TRACEBACK_LINE = /^\s*(.+?):(\d+):/;
+
+/** Whether `file` is one of the client's own files. */
+export function isClientFile(file: string): boolean {
+  return file.startsWith(`${CLIENT_ADDONS_DIRECTORY}/`);
+}
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -36,12 +50,19 @@ export class NotModelledLog {
  * value: the global, method or field name, with a field qualified by the
  * dotted path in front of it on the failing source line when that path
  * starts at a global table.
+ *
+ * Errors raised by the client's own code go to `clientRecords` instead of
+ * `records`: every error recorded inside {@link duringClient}, and later
+ * ones located in a client file whose stack runs through no addon or story
+ * file.
  */
 export class ErrorLog {
   readonly records: LuaErrorRecord[] = [];
+  readonly clientRecords: LuaErrorRecord[] = [];
   private readonly lua: LuaRuntime;
   private readonly sources = new Map<string, string>();
   private current: Phase = "load";
+  private inClient = false;
 
   constructor(lua: LuaRuntime) {
     this.lua = lua;
@@ -61,7 +82,16 @@ export class ErrorLog {
   }
 
   record(error: LuaError, phase: Phase = this.current): void {
-    this.records.push({ ...error, call: error.call ?? this.missingName(error), phase });
+    const record = { ...error, call: error.call ?? this.missingName(error), phase };
+    (this.inClient || this.raisedByClient(record) ? this.clientRecords : this.records).push(record);
+  }
+
+  /** Runs `action`, filing every error it records as the client's. */
+  duringClient(action: () => void): void {
+    const previous = this.inClient;
+    this.inClient = true;
+    action();
+    this.inClient = previous;
   }
 
   /** Records `message` raised from Lua with traceback `stack`, taking file and line from the message. */
@@ -91,6 +121,15 @@ export class ErrorLog {
     this.current = previous;
     if (result.error !== null) this.record(result.error, phase);
     return result;
+  }
+
+  private raisedByClient(error: LuaError): boolean {
+    if (error.file === null || !isClientFile(error.file)) return false;
+    return (error.stack ?? "").split("\n").every((line) => {
+      const match = TRACEBACK_LINE.exec(line);
+      const file = match === null ? null : this.resolveFile(match[1] ?? "");
+      return file === null || !this.sources.has(file) || isClientFile(file) || file.startsWith(`${SHIPPED_FAKES_DIRECTORY}/`);
+    });
   }
 
   private resolveFile(file: string): string {

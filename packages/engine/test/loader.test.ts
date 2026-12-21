@@ -154,11 +154,11 @@ describe("TOC load conditions", () => {
   });
 
   it("skips a file with an unknown condition and records a load problem naming it", async () => {
-    const session = await preview(files(toc("Always.lua", "Camelot.lua [AllowLoadEnvironment Global]", "Locale.lua [AllowLoadGameType camelot][Frobnicate yes]")));
+    const session = await preview(files(toc("Always.lua", "Camelot.lua [AllowLoadPlanet Azeroth]", "Locale.lua [AllowLoadGameType camelot][Frobnicate yes]")));
     expect(session.printed).toEqual(["Always"]);
     expect(session.result().errors).toEqual([
       {
-        message: "MyAddon/MyAddon.toc:2: Unknown TOC load condition [AllowLoadEnvironment] on Camelot.lua",
+        message: "MyAddon/MyAddon.toc:2: Unknown TOC load condition [AllowLoadPlanet] on Camelot.lua",
         file: "MyAddon/MyAddon.toc",
         line: 2,
         call: null,

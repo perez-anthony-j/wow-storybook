@@ -5,6 +5,7 @@ import {
   STORY_DIRECTORY,
   STORY_FILE_SUFFIX,
   type AddonFiles,
+  type ApiDocs,
   type LuaFunctionRef,
   type LuaRuntime,
   type LuaTableRef,
@@ -12,12 +13,14 @@ import {
   type PreviewResult,
 } from "@wow-storybook/contracts";
 import { PREVIEW_BOOTSTRAP_LUA } from "../binding/bootstrap.ts";
-import { ErrorLog, NotModelledLog } from "../binding/errors.ts";
+import { ErrorLog, NotModelledLog, isClientFile } from "../binding/errors.ts";
 import { Clock } from "../binding/timers.ts";
 import { WidgetBinding, isFunction } from "../binding/widgets.ts";
 import { XmlLoader } from "../binding/xml.ts";
 import { Font, FrameSystem, WidgetError, type ScreenSize, type TextMeasurer } from "../frames/index.ts";
 import { planXmlLoad, type LoadPlan } from "../xml/index.ts";
+import { apiStubSource } from "./stubs.ts";
+import { clientLoadOrder, dependencyLoadOrder, openAddon, type AddonProblem, type FoundAddon } from "./addons.ts";
 import { AddonDirectory, TEXT_LOCALE, parseToc, tocList, type Toc } from "./toc.ts";
 
 const ENABLED_FOR_ALL = 2;
@@ -43,6 +46,8 @@ export interface PreviewOptions {
   screen?: ScreenSize;
   /** Without it `GetBuildInfo` returns empty strings and the TOC's interface version. */
   clientBuild?: ClientBuild;
+  /** The client's API documentation; with it the preview defines a stub for each documented function nothing else defines (see {@link apiStubSource}). */
+  apiDocs?: ApiDocs;
 }
 
 /**
@@ -65,6 +70,19 @@ type TocEntry =
 interface SourceFile {
   readonly path: string;
   readonly source: string;
+}
+
+interface AddonLoad {
+  readonly name: string;
+  readonly toc: Toc;
+  readonly entries: readonly TocEntry[];
+}
+
+interface KnownAddon {
+  readonly name: string;
+  readonly toc: Toc;
+  readonly client: boolean;
+  loaded: boolean;
 }
 
 function withoutByteOrderMark(files: AddonFiles): AddonFiles {
@@ -94,13 +112,28 @@ async function readTocEntries(files: AddonFiles, directory: AddonDirectory, toc:
   );
 }
 
+async function readAddon(files: AddonFiles, addon: FoundAddon): Promise<AddonLoad> {
+  return { name: addon.name, toc: addon.toc, entries: await readTocEntries(files, addon.directory, addon.toc) };
+}
+
 /**
  * Loads `addon` the way the client does and runs its story: shipped fakes,
- * then `<addon>/stories/fakes/*.lua`, then the TOC's files with
+ * then stubs for the documented API when `apiDocs` is given, then the
+ * client's own addons when `files` holds them (see
+ * {@link clientLoadOrder}), then `<addon>/stories/fakes/*.lua`, then the
+ * addons the TOC depends on, then the TOC's files with
  * `(addonName, namespace)` varargs, then saved variables, then
  * `ADDON_LOADED`, `PLAYER_LOGIN` and `PLAYER_ENTERING_WORLD`, then
  * `<addon>/stories/<story>.story.lua`, then one frame of
  * {@link FIRST_FRAME_SECONDS}.
+ *
+ * Each client addon and dependency runs its files with its own name and
+ * namespace and gets `ADDON_LOADED` right after. Dependencies are folders
+ * beside `addon` named by its `Dependencies`, `RequiredDeps` and
+ * `OptionalDeps` fields, loaded recursively, dependencies first, each
+ * once; a name starting with `Blizzard_` is taken as the client's and is
+ * never looked for beside the addon. When a required dependency is missing
+ * the addon's files do not run and the problem is recorded.
  *
  * Fakes and the story see a global `Preview` table that exists only in the
  * preview:
@@ -121,19 +154,31 @@ export async function startPreview(options: PreviewOptions): Promise<PreviewSess
   const tocText = tocPath === null ? null : await files.readText(tocPath);
   if (tocPath === null || tocText === null) throw new Error(`No TOC file for addon "${addon}" under ${addon}/`);
   const toc = parseToc(tocPath, tocText);
+  const client = await clientLoadOrder(files);
+  const clientNames = new Set(client.addons.map((found) => found.name.toLowerCase()));
+  const parent = addon.slice(0, addon.lastIndexOf("/") + 1);
+  const dependencies = await dependencyLoadOrder(toc, addon.slice(parent.length), async (name) =>
+    clientNames.has(name.toLowerCase()) || name.toLowerCase().startsWith("blizzard_") ? "loaded" : openAddon(files, `${parent}${name}`),
+  );
   const shippedFakePaths = (await files.list(`${SHIPPED_FAKES_DIRECTORY}/`)).filter((path) => path.toLowerCase().endsWith(".lua")).sort();
   const storyChunkName = story === null ? null : `${addon}/${STORY_DIRECTORY}/${story}${STORY_FILE_SUFFIX}`;
   const storyPath = story === null ? null : directory.resolve(`${STORY_DIRECTORY}/${story}${STORY_FILE_SUFFIX}`);
-  const [shippedFakes, addonFakes, entries, storySource] = await Promise.all([
+  const [shippedFakes, addonFakes, clientAddons, dependencyAddons, entries, storySource] = await Promise.all([
     readSources(files, shippedFakePaths),
     readSources(files, directory.luaFilesUnder(ADDON_FAKES_DIRECTORY)),
+    Promise.all(client.addons.map((found) => readAddon(files, found))),
+    Promise.all(dependencies.addons.map((found) => readAddon(files, found))),
     readTocEntries(files, directory, toc),
     storyPath === null ? null : files.readText(storyPath),
   ]);
 
   const session = new Session(options, toc);
-  session.runFakes([...shippedFakes, ...addonFakes]);
-  session.load(entries);
+  session.runFakes(shippedFakes);
+  if (options.apiDocs !== undefined) session.installStubs(options.apiDocs);
+  if (clientAddons.length > 0) session.loadClient(client.problems, clientAddons);
+  session.runFakes(addonFakes);
+  session.loadDependencies(dependencies.problems, dependencyAddons);
+  if (dependencies.satisfied) session.load(entries);
   session.login();
   if (storyChunkName !== null) session.runStory(storyChunkName, storySource);
   session.advance(FIRST_FRAME_SECONDS);
@@ -161,7 +206,11 @@ class Session implements PreviewSession {
   private readonly previewTable: LuaTableRef;
   private readonly savedVariableNames: ReadonlySet<string>;
   private readonly savedVariables = new Map<string, LuaValue>();
-  private loaded = false;
+  private readonly capturedPrint: LuaFunctionRef;
+  private readonly main: KnownAddon;
+  private readonly userAddons: KnownAddon[];
+  private readonly clientAddons = new Map<string, KnownAddon>();
+  private clientLoaded = false;
 
   constructor(options: PreviewOptions, toc: Toc) {
     const { lua, addon } = options;
@@ -179,9 +228,12 @@ class Session implements PreviewSession {
     const report = lua.createFunction("errorhandler", (message, stack) => {
       this.errors.recordMessage(String(message), typeof stack === "string" ? stack : null);
     });
-    const [findSlashCommand, callerStack] = lua.run(PREVIEW_BOOTSTRAP_LUA, "=preview", [output, report]).values;
-    if (!isFunction(findSlashCommand) || !isFunction(callerStack)) throw new Error("preview bootstrap did not return its functions");
+    const [findSlashCommand, callerStack, capturedPrint] = lua.run(PREVIEW_BOOTSTRAP_LUA, "=preview", [output, report]).values;
+    if (!isFunction(findSlashCommand) || !isFunction(callerStack) || !isFunction(capturedPrint)) throw new Error("preview bootstrap did not return its functions");
     this.findSlashCommand = findSlashCommand;
+    this.capturedPrint = capturedPrint;
+    this.main = { name: addon, toc, client: false, loaded: false };
+    this.userAddons = [this.main];
     this.widgets = new WidgetBinding(lua, this.frames, this.errors, () => String(lua.call(callerStack).values[0] ?? ""));
     this.xml = new XmlLoader(lua, this.widgets, this.errors, this.notModelled);
     this.clock = new Clock(lua, this.errors, this.widgets);
@@ -195,7 +247,22 @@ class Session implements PreviewSession {
   }
 
   result(): PreviewResult {
-    return { addon: this.addon, story: this.story, snapshot: this.frames.snapshot(), errors: [...this.errors.records], notModelled: this.notModelled.records };
+    const notModelled = this.notModelled.records;
+    const fromClient = (file: string | null) => file !== null && isClientFile(file);
+    const result = {
+      addon: this.addon,
+      story: this.story,
+      snapshot: this.frames.snapshot(),
+      errors: [...this.errors.records],
+      notModelled: notModelled.filter((entry) => !fromClient(entry.file)),
+    };
+    if (!this.clientLoaded) return result;
+    const client = {
+      addons: [...this.clientAddons.values()].map((known) => known.name),
+      errors: [...this.errors.clientRecords],
+      notModelled: notModelled.filter((entry) => fromClient(entry.file)),
+    };
+    return { ...result, client };
   }
 
   runFakes(fakes: readonly SourceFile[]): void {
@@ -204,22 +271,56 @@ class Session implements PreviewSession {
     this.lua.setGlobal("Preview", null);
   }
 
+  /**
+   * Runs {@link apiStubSource}, recording each stub call from Lua code as
+   * not modelled at its caller's file and line, except calls from the
+   * shipped fakes.
+   */
+  installStubs(docs: ApiDocs): void {
+    const note = this.lua.createFunction("note", (name, stack) => {
+      const at = this.errors.locate(String(stack));
+      if (at !== null && !at.file.startsWith(`${SHIPPED_FAKES_DIRECTORY}/`)) this.notModelled.record(String(name), at.file, at.line);
+    });
+    const { error } = this.lua.run(apiStubSource(docs), "=api stubs", [note]);
+    if (error !== null) throw new Error(`API stubs did not load: ${error.message}`);
+  }
+
+  /**
+   * Loads the client's addons with every error filed as the client's, then
+   * points the client's print handler, when it installs one, back at the
+   * preview's capture.
+   */
+  loadClient(problems: readonly AddonProblem[], addons: readonly AddonLoad[]): void {
+    this.clientLoaded = true;
+    this.errors.duringClient(() => {
+      this.recordProblems(problems);
+      for (const load of addons) {
+        const known: KnownAddon = { name: load.name, toc: load.toc, client: true, loaded: false };
+        this.clientAddons.set(load.name.toLowerCase(), known);
+        this.runAddon(known, load.entries);
+      }
+      const setPrintHandler = this.lua.getGlobal("setprinthandler");
+      if (isFunction(setPrintHandler)) this.errors.call("load", setPrintHandler, [this.capturedPrint]);
+    });
+  }
+
+  loadDependencies(problems: readonly AddonProblem[], addons: readonly AddonLoad[]): void {
+    this.recordProblems(problems);
+    for (const load of addons) {
+      const known: KnownAddon = { name: load.name, toc: load.toc, client: false, loaded: false };
+      this.userAddons.push(known);
+      this.runAddon(known, load.entries);
+    }
+  }
+
   load(entries: readonly TocEntry[]): void {
-    for (const { line, message } of this.toc.problems) {
-      this.errors.record({ message: `${this.toc.path}:${line}: ${message}`, file: this.toc.path, line, call: null, stack: null }, "load");
-    }
-    const namespace = this.lua.createTable();
-    for (const entry of entries) {
-      if (entry.kind === "lua") this.errors.run("load", entry.source, entry.chunkName, [this.addon, namespace]);
-      else if (entry.kind === "xml") this.xml.run(entry.plan, [this.addon, namespace]);
-      else this.errors.record({ message: `Couldn't open ${entry.chunkName}`, file: entry.chunkName, line: null, call: null, stack: null }, "load");
-    }
+    this.runTocEntries(this.main, entries);
     for (const [name, value] of this.savedVariables) this.lua.setGlobal(name, value);
-    this.loaded = true;
+    this.main.loaded = true;
   }
 
   login(): void {
-    this.widgets.fireEvent("ADDON_LOADED", [this.addon]);
+    if (this.main.loaded) this.widgets.fireEvent("ADDON_LOADED", [this.addon]);
     this.widgets.fireEvent("PLAYER_LOGIN", []);
     this.widgets.fireEvent("PLAYER_ENTERING_WORLD", [true, false]);
   }
@@ -234,8 +335,35 @@ class Session implements PreviewSession {
     this.lua.setGlobal("Preview", null);
   }
 
-  private isThisAddon(name: LuaValue | undefined): boolean {
-    return name === 1 || (typeof name === "string" && name.toLowerCase() === this.addon.toLowerCase());
+  private recordProblems(problems: readonly AddonProblem[]): void {
+    for (const { message, file } of problems) this.errors.record({ message, file, line: null, call: null, stack: null }, "load");
+  }
+
+  private runAddon(known: KnownAddon, entries: readonly TocEntry[]): void {
+    this.runTocEntries(known, entries);
+    known.loaded = true;
+    this.widgets.fireEvent("ADDON_LOADED", [known.name]);
+  }
+
+  private runTocEntries(known: KnownAddon, entries: readonly TocEntry[]): void {
+    const { toc, name } = known;
+    for (const { line, message } of toc.problems) {
+      this.errors.record({ message: `${toc.path}:${line}: ${message}`, file: toc.path, line, call: null, stack: null }, "load");
+    }
+    const namespace = this.lua.createTable();
+    for (const entry of entries) {
+      if (entry.kind === "lua") this.errors.run("load", entry.source, entry.chunkName, [name, namespace]);
+      else if (entry.kind === "xml") this.xml.run(entry.plan, [name, namespace]);
+      else this.errors.record({ message: `Couldn't open ${entry.chunkName}`, file: entry.chunkName, line: null, call: null, stack: null }, "load");
+    }
+  }
+
+  /** The addon named `name` or, for a number, the user addon at that 1-based index: the previewed addon, then its dependencies. */
+  private known(name: LuaValue | undefined): KnownAddon | null {
+    if (typeof name === "number") return this.userAddons[name - 1] ?? null;
+    if (typeof name !== "string") return null;
+    const lower = name.toLowerCase();
+    return this.userAddons.find((known) => known.name.toLowerCase() === lower) ?? this.clientAddons.get(lower) ?? null;
   }
 
   private installGlobals(clientBuild: ClientBuild | undefined): void {
@@ -279,24 +407,29 @@ class Session implements PreviewSession {
   }
 
   private installAddOns(): void {
-    const { lua, toc, addon } = this;
+    const { lua } = this;
     const getMetadata = lua.createFunction("GetAddOnMetadata", (name, field) => {
       if (typeof field !== "string") throw new Error("Usage: C_AddOns.GetAddOnMetadata(name, variable)");
-      return this.isThisAddon(name) ? (toc.metadata.get(field.toLowerCase()) ?? null) : null;
+      return this.known(name)?.toc.metadata.get(field.toLowerCase()) ?? null;
     });
     lua.setGlobal("GetAddOnMetadata", getMetadata);
     const addOns = lua.createTable();
     lua.setField(addOns, "GetAddOnMetadata", getMetadata);
-    lua.setField(addOns, "IsAddOnLoaded", lua.createFunction("IsAddOnLoaded", (name) => [this.isThisAddon(name), this.isThisAddon(name) && this.loaded]));
-    lua.setField(addOns, "GetNumAddOns", lua.createFunction("GetNumAddOns", () => 1));
-    lua.setField(addOns, "DoesAddOnExist", lua.createFunction("DoesAddOnExist", (name) => this.isThisAddon(name)));
-    lua.setField(addOns, "GetAddOnName", lua.createFunction("GetAddOnName", (indexOrName) => (this.isThisAddon(indexOrName) ? addon : null)));
-    lua.setField(addOns, "GetAddOnInfo", lua.createFunction("GetAddOnInfo", (indexOrName) => {
-      if (!this.isThisAddon(indexOrName)) return;
-      return [addon, toc.metadata.get("title") ?? addon, toc.metadata.get("notes") ?? "", true, null, "INSECURE"];
+    lua.setField(addOns, "IsAddOnLoaded", lua.createFunction("IsAddOnLoaded", (name) => {
+      const known = this.known(name);
+      return [known !== null, known?.loaded ?? false];
     }));
-    lua.setField(addOns, "GetAddOnEnableState", lua.createFunction("GetAddOnEnableState", (name) => (this.isThisAddon(name) ? ENABLED_FOR_ALL : DISABLED)));
-    lua.setField(addOns, "IsAddOnLoadOnDemand", lua.createFunction("IsAddOnLoadOnDemand", (name) => this.isThisAddon(name) && toc.metadata.get("loadondemand") === "1"));
+    lua.setField(addOns, "GetNumAddOns", lua.createFunction("GetNumAddOns", () => this.userAddons.length));
+    lua.setField(addOns, "DoesAddOnExist", lua.createFunction("DoesAddOnExist", (name) => this.known(name) !== null));
+    lua.setField(addOns, "GetAddOnName", lua.createFunction("GetAddOnName", (indexOrName) => this.known(indexOrName)?.name ?? null));
+    lua.setField(addOns, "GetAddOnInfo", lua.createFunction("GetAddOnInfo", (indexOrName) => {
+      const known = this.known(indexOrName);
+      if (known === null) return;
+      const { name, toc, client } = known;
+      return [name, toc.metadata.get("title") ?? name, toc.metadata.get("notes") ?? "", true, null, client ? "SECURE" : "INSECURE"];
+    }));
+    lua.setField(addOns, "GetAddOnEnableState", lua.createFunction("GetAddOnEnableState", (name) => (this.known(name) === null ? DISABLED : ENABLED_FOR_ALL)));
+    lua.setField(addOns, "IsAddOnLoadOnDemand", lua.createFunction("IsAddOnLoadOnDemand", (name) => this.known(name)?.toc.metadata.get("loadondemand") === "1"));
     lua.setGlobal("C_AddOns", addOns);
   }
 

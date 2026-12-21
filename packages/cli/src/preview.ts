@@ -56,8 +56,9 @@ async function renderPage(
 
 /**
  * Runs one addon story in headless Chromium, writes the PNG (and optional
- * report files) and returns the report. `exitCode` is 1 when the story
- * recorded Lua errors.
+ * report files) and returns the report. `exitCode` is 1 when the addon,
+ * its dependencies or its story recorded Lua errors; errors from the
+ * client's own code do not count.
  */
 export async function runPreviewCommand(options: PreviewCommandOptions): Promise<PreviewCommandResult> {
   const addonDir = resolve(options.addonDir);
@@ -80,6 +81,7 @@ export async function runPreviewCommand(options: PreviewCommandOptions): Promise
       snapshot: result.snapshot,
       errors: result.errors,
       notModelled: result.notModelled,
+      ...(result.client === undefined ? {} : { client: result.client }),
     });
     const text = formatReport(report);
     if (options.report !== undefined) await writeFile(options.report, `${text}\n`);

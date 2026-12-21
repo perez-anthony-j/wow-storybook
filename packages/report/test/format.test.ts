@@ -156,3 +156,39 @@ describe("formatReport not modelled", () => {
     expect(lines([entry("frame type Model", null, null)])).toContain("- frame type Model");
   });
 });
+
+describe("formatReport client code", () => {
+  const clientError = (message: string, file: string, line: number) => ({ message, file, line, call: null, stack: null, phase: "load" as const });
+  const report = (client?: Parameters<typeof buildReport>[0]["client"]) =>
+    buildReport({ addon: "A", story: "s", clientBuild: null, errors: [], notModelled: [], snapshot: snapshot(node(1, {})), ...(client === undefined ? {} : { client }) });
+
+  it("prints a section after Not modelled with the client's errors, the same error once with a count", () => {
+    const text = formatReport(
+      report({
+        addons: ["Blizzard_One", "Blizzard_Two"],
+        errors: [clientError("__client__/one/a.lua:3: broke", "__client__/one/a.lua", 3), clientError("__client__/one/a.lua:3: broke", "__client__/one/a.lua", 3), clientError("other", "__client__/two/b.lua", 1)],
+        notModelled: [{ what: "<Animations>", file: "__client__/one/a.xml", line: 1, count: 4 }],
+      }),
+    ).split("\n");
+    expect(text).toContain("Client code (2 addons, 3 errors, 1 not modelled):");
+    expect(text).toContain("- __client__/one/a.lua:3: broke at __client__/one/a.lua:3 phase=load x2");
+    expect(text).toContain("- other at __client__/two/b.lua:1 phase=load");
+    expect(text.indexOf("Not modelled (0):")).toBeLessThan(text.indexOf("Client code (2 addons, 3 errors, 1 not modelled):"));
+    expect(text.indexOf("Client code (2 addons, 3 errors, 1 not modelled):")).toBeLessThan(text.findIndex((line) => line.startsWith("Frame tree")));
+  });
+
+  it("prints the ten most frequent client errors and how many others there are", () => {
+    const errors = Array.from({ length: 12 }, (_, index) => clientError(`e${index}`, "__client__/one/a.lua", index + 1));
+    const text = formatReport(report({ addons: ["Blizzard_One"], errors: [...errors, clientError("e11", "__client__/one/a.lua", 12)], notModelled: [] })).split("\n");
+    const listed = text.slice(text.indexOf("Client code (1 addon, 13 errors, 0 not modelled):") + 1, text.findIndex((line) => line.startsWith("Frame tree")) - 1);
+    expect(listed).toEqual([
+      "- e11 at __client__/one/a.lua:12 phase=load x2",
+      ...Array.from({ length: 9 }, (_, index) => `- e${index} at __client__/one/a.lua:${index + 1} phase=load`),
+      "- 2 more, in the JSON report",
+    ]);
+  });
+
+  it("prints no section without client code", () => {
+    expect(formatReport(report())).not.toContain("Client code");
+  });
+});

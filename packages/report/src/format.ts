@@ -1,8 +1,9 @@
-import type { FrameNode, LayoutReport, LuaErrorRecord, NotModelled, Rect } from "@wow-storybook/contracts";
+import type { ClientCode, FrameNode, LayoutReport, LuaErrorRecord, NotModelled, Rect } from "@wow-storybook/contracts";
 import { clippedDescendantCounts } from "./analysis.ts";
 
 const MAX_LABEL_TEXT = 40;
 const MAX_NOT_MODELLED_PLACES = 5;
+const MAX_CLIENT_ERRORS = 10;
 const WOW_ESCAPE = /\|(?:c[0-9a-fA-F]{8}|r|n|\||H[^|]*\|h|h|T[^|]*\|t|A[^|]*\|a)/g;
 
 const round = (value: number): number => Math.round(value * 100) / 100;
@@ -46,7 +47,26 @@ function formatNotModelled(entries: readonly NotModelled[]): string[] {
   });
 }
 
-/** Renders a report as compact plain text: errors, overlaps, clipping, what is not modelled, then the frame tree. */
+const counted = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? "" : "s"}`;
+
+function formatClientCode(client: ClientCode): string[] {
+  const counts = new Map<string, number>();
+  for (const error of client.errors) {
+    const line = formatError(error);
+    counts.set(line, (counts.get(line) ?? 0) + 1);
+  }
+  const heading = `Client code (${counted(client.addons.length, "addon")}, ${counted(client.errors.length, "error")}, ${client.notModelled.length} not modelled):`;
+  const frequent = [...counts].sort(([, left], [, right]) => right - left);
+  const listed = frequent.slice(0, MAX_CLIENT_ERRORS).map(([line, count]) => (count > 1 ? `${line} x${count}` : line));
+  const rest = frequent.length - listed.length;
+  return [heading, ...listed, ...(rest > 0 ? [`- ${rest} more, in the JSON report`] : [])];
+}
+
+/**
+ * Renders a report as compact plain text: errors, overlaps, clipping, what
+ * is not modelled, the most frequent of the client code's own errors when
+ * it was loaded, then the frame tree.
+ */
 export function formatReport(report: LayoutReport): string {
   const nodes = new Map(report.snapshot.nodes.map((node) => [node.id, node]));
   const children = new Map<number | null, FrameNode[]>();
@@ -99,6 +119,8 @@ export function formatReport(report: LayoutReport): string {
 
   lines.push("", `Not modelled (${report.notModelled.length}):`);
   lines.push(...formatNotModelled(report.notModelled));
+
+  if (report.client !== undefined) lines.push("", ...formatClientCode(report.client));
 
   lines.push("", `Frame tree (${report.snapshot.nodes.length} nodes, ${report.unresolved.length} unresolved):`);
   const walk = (node: FrameNode, depth: number): void => {

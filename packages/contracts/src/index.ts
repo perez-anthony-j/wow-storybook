@@ -152,6 +152,18 @@ export const NotModelledSchema = z.object({
 });
 export type NotModelled = z.infer<typeof NotModelledSchema>;
 
+/**
+ * What loading the client's own addons before the previewed addon produced:
+ * the client addons loaded, in order, and the errors and unmodelled things
+ * that came from their code alone. They are kept apart from the addon's.
+ */
+export const ClientCodeSchema = z.object({
+  addons: z.array(z.string()),
+  errors: z.array(LuaErrorSchema),
+  notModelled: z.array(NotModelledSchema),
+});
+export type ClientCode = z.infer<typeof ClientCodeSchema>;
+
 export const OverlapSchema = z.object({
   a: z.number().int(),
   b: z.number().int(),
@@ -181,6 +193,7 @@ export const LayoutReportSchema = z.object({
   unresolved: z.array(z.number().int()),
   errors: z.array(LuaErrorSchema),
   notModelled: z.array(NotModelledSchema),
+  client: ClientCodeSchema.optional(),
 });
 export type LayoutReport = z.infer<typeof LayoutReportSchema>;
 
@@ -226,6 +239,12 @@ export const STORY_FILE_SUFFIX = ".story.lua";
 export const ADDON_FAKES_DIRECTORY = "stories/fakes";
 /** Path prefix under which `AddonFiles` exposes the fakes the tool ships. */
 export const SHIPPED_FAKES_DIRECTORY = "__fakes__";
+/**
+ * Path prefix under which `AddonFiles` exposes the client's own addons from
+ * extracted client data, one folder per addon with its name lower-cased as
+ * the extractor writes it, for example `__client__/blizzard_sharedxml/`.
+ */
+export const CLIENT_ADDONS_DIRECTORY = "__client__";
 export const DEFAULT_SCREEN = { width: 1365.33, height: 768 } as const;
 export const DEFAULT_LAYOUT_TOLERANCE = 0.5;
 
@@ -289,7 +308,8 @@ export interface AddonFiles {
 
 /**
  * What one run of a story produces. `story` is null when the addon was
- * loaded without a story script.
+ * loaded without a story script. `client` is present when the client's own
+ * addons were loaded first.
  */
 export const PreviewResultSchema = z.object({
   addon: z.string(),
@@ -297,6 +317,7 @@ export const PreviewResultSchema = z.object({
   snapshot: FrameSnapshotSchema,
   errors: z.array(LuaErrorSchema),
   notModelled: z.array(NotModelledSchema),
+  client: ClientCodeSchema.optional(),
 });
 export type PreviewResult = z.infer<typeof PreviewResultSchema>;
 export * from "./apiDocs.ts";

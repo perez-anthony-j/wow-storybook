@@ -1,8 +1,10 @@
-import type { AddonFiles, LuaRuntime, PreviewResult } from "@wow-storybook/contracts";
+import { ApiDocsSchema, CLIENT_ADDONS_DIRECTORY, type AddonFiles, type ApiDocs, type LuaRuntime, type PreviewResult } from "@wow-storybook/contracts";
 import { CLIENT_FONT_FILES, createDomTextMeasurer, defaultFontFamilyFor, loadFontFaces } from "./fonts.ts";
-import type { TextMeasurer } from "@wow-storybook/engine";
+import { clientLoadOrder, type TextMeasurer } from "@wow-storybook/engine";
 import { paintSnapshot } from "./paint.ts";
 import type { PaintOptions } from "./paint.ts";
+
+const API_DOCS_FILE = "api-docs.json";
 
 export interface RunPreviewOptions {
   lua: LuaRuntime;
@@ -11,6 +13,7 @@ export interface RunPreviewOptions {
   addon: string;
   story: string | null;
   screen?: { width: number; height: number };
+  apiDocs?: ApiDocs;
 }
 
 export type RunPreview = (options: RunPreviewOptions) => Promise<PreviewResult>;
@@ -40,9 +43,48 @@ export function createHttpAddonFiles(origin: string, token: string): AddonFiles 
     },
     async list(prefix) {
       const response = await fetch(`${origin}/addons-list?prefix=${encodeURIComponent(prefix)}`, { headers });
-      return (await response.json()) as string[];
+      return response.ok ? ((await response.json()) as string[]) : [];
     },
   };
+}
+
+function memoryAddonFiles(files: Readonly<Record<string, string>>): AddonFiles {
+  return {
+    readText: async (path) => files[path] ?? null,
+    list: async (prefix) => Object.keys(files).filter((path) => path.startsWith(prefix)),
+  };
+}
+
+async function fetchFiles(url: string, token: string): Promise<Record<string, string> | null> {
+  const response = await fetch(url, { headers: { "x-preview-token": token } });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`${url} answered ${response.status}`);
+  return (await response.json()) as Record<string, string>;
+}
+
+/**
+ * `files` with the client's own addons under `__client__/` answered from
+ * memory, fetched in two requests: every client TOC, then the files of the
+ * addons {@link clientLoadOrder} picks from them. `files` itself when the
+ * server has no client data.
+ */
+async function withClientCode(files: AddonFiles, origin: string, token: string): Promise<AddonFiles> {
+  const tocs = await fetchFiles(`${origin}/client-tocs`, token);
+  if (tocs === null) return files;
+  const prefix = `${CLIENT_ADDONS_DIRECTORY}/`;
+  const { addons } = await clientLoadOrder(memoryAddonFiles(tocs));
+  const folders = addons.map((addon) => addon.directory.addon.slice(prefix.length));
+  const bundle = folders.length === 0 ? {} : await fetchFiles(`${origin}/client-bundle?addons=${encodeURIComponent(folders.join(","))}`, token);
+  const client = memoryAddonFiles({ ...tocs, ...bundle });
+  return {
+    readText: (path) => (path.startsWith(prefix) ? client.readText(path) : files.readText(path)),
+    list: (listed) => (listed.startsWith(prefix) ? client.list(listed) : files.list(listed)),
+  };
+}
+
+async function fetchApiDocs(origin: string, token: string): Promise<ApiDocs | null> {
+  const response = await fetch(`${origin}/client/${API_DOCS_FILE}?token=${token}`);
+  return response.ok ? ApiDocsSchema.parse(await response.json()) : null;
 }
 
 /**
@@ -60,12 +102,15 @@ export async function startPreviewPage(dependencies: PageDependencies, container
     await loadFontFaces(
       CLIENT_FONT_FILES.map(([family, file]) => ({ family, url: `${window.location.origin}/client/Fonts/${file}?token=${token}` })),
     );
+    const { origin } = window.location;
+    const [files, apiDocs] = await Promise.all([withClientCode(createHttpAddonFiles(origin, token), origin, token), fetchApiDocs(origin, token)]);
     const result = await dependencies.runPreview({
       lua: await dependencies.createLua(),
-      files: createHttpAddonFiles(window.location.origin, token),
+      files,
       measurer: createDomTextMeasurer(defaultFontFamilyFor),
       addon,
       story: query.get("story"),
+      ...(apiDocs === null ? {} : { apiDocs }),
     });
     paintSnapshot(result.snapshot, container, dependencies.paint);
     window.__preview = { status: "ready", result };
