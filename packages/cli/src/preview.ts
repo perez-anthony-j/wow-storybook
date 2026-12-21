@@ -14,6 +14,8 @@ export interface PreviewCommandOptions {
   json?: string;
   addonsRoot?: string;
   entry?: string;
+  /** Extracted client data for one build; without it text renders in fallback fonts. */
+  clientData?: string;
   timeoutMs?: number;
 }
 
@@ -65,6 +67,7 @@ export async function runPreviewCommand(options: PreviewCommandOptions): Promise
     addonsRoot,
     ...(options.addonsRoot === undefined ? { scope: addon } : {}),
     ...(options.entry === undefined ? {} : { entry: options.entry }),
+    ...(options.clientData === undefined ? {} : { clientData: options.clientData }),
   });
   try {
     const query = new URLSearchParams({ addon });
@@ -76,6 +79,7 @@ export async function runPreviewCommand(options: PreviewCommandOptions): Promise
       clientBuild: null,
       snapshot: result.snapshot,
       errors: result.errors,
+      notModelled: result.notModelled,
     });
     const text = formatReport(report);
     if (options.report !== undefined) await writeFile(options.report, `${text}\n`);

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
+import { newestClientData } from "./clientData.ts";
 import { runPreviewCommand } from "./preview.ts";
 
-const USAGE = `usage: wow-storybook preview <addonDir> [--story <name>] [--out <png>] [--report <txt>] [--json <file>] [--addons-root <dir>]`;
+const USAGE = `usage: wow-storybook preview <addonDir> [--story <name>] [--out <png>] [--report <txt>] [--json <file>] [--addons-root <dir>] [--client-data <dir>]`;
 
 async function preview(args: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
@@ -14,6 +15,7 @@ async function preview(args: string[]): Promise<number> {
       report: { type: "string" },
       json: { type: "string" },
       "addons-root": { type: "string" },
+      "client-data": { type: "string" },
     },
   });
   const [addonDir] = positionals;
@@ -21,6 +23,7 @@ async function preview(args: string[]): Promise<number> {
     process.stderr.write(`${USAGE}\n`);
     return 2;
   }
+  const clientData = values["client-data"] ?? (await newestClientData("client-data"));
   const result = await runPreviewCommand({
     addonDir,
     out: values.out,
@@ -28,6 +31,7 @@ async function preview(args: string[]): Promise<number> {
     ...(values.report === undefined ? {} : { report: values.report }),
     ...(values.json === undefined ? {} : { json: values.json }),
     ...(values["addons-root"] === undefined ? {} : { addonsRoot: values["addons-root"] }),
+    ...(clientData === null ? {} : { clientData }),
   });
   process.stdout.write(`${result.text}\n`);
   return result.exitCode;

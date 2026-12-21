@@ -18,6 +18,7 @@ const build = () =>
     story: "main",
     clientBuild: "11.0.0",
     errors: [error],
+    notModelled: [],
     snapshot: snapshot(
       node(1, { name: "MyAddonFrame", rect: rect(0, 0, 500.123, 400) }),
       label(2, 1, rect(10, 10, 100, 20), "Hello"),
@@ -71,6 +72,7 @@ describe("formatReport labels", () => {
         story: "s",
         clientBuild: null,
         errors: [],
+        notModelled: [],
         snapshot: snapshot(label(1, null, rect(0, 0, 10, 10), nodeText)),
       }),
     ).split("\n");
@@ -98,6 +100,7 @@ describe("formatReport cascades", () => {
       story: "s",
       clientBuild: null,
       errors: [],
+      notModelled: [],
       snapshot: snapshot(
         node(1, { name: "Clipper", clipsChildren: true, rect: rect(100, 100, 200, 200) }),
         node(2, { name: "Inner", parentId: 1, rect: rect(250, 150, 100, 50) }),
@@ -118,5 +121,38 @@ describe("formatReport cascades", () => {
   it("says how many descendants an unresolved line stands for", () => {
     expect(cascade).toContain("  Frame#5 Frame no rect [unresolved, 1 descendant also without a rect]");
     expect(cascade).toContain("Frame tree (7 nodes, 1 unresolved):");
+  });
+});
+
+describe("formatReport not modelled", () => {
+  const entry = (what: string, file: string | null, line: number | null, count = 1) => ({ what, file, line, count });
+  const lines = (notModelled: ReturnType<typeof entry>[]): string[] =>
+    formatReport(buildReport({ addon: "A", story: "s", clientBuild: null, errors: [], notModelled, snapshot: snapshot(node(1, {})) })).split("\n");
+
+  it("prints a section after Clipped, one line per entry with a count when above one", () => {
+    const text = lines([entry("<Animations>", "A/X.xml", 4, 3), entry("<Gradient>", "A/Y.xml", 9)]);
+    expect(text).toContain("Not modelled (2):");
+    expect(text).toContain("- <Animations> at A/X.xml:4 x3");
+    expect(text).toContain("- <Gradient> at A/Y.xml:9");
+    expect(text.indexOf("Clipped (0):")).toBeLessThan(text.indexOf("Not modelled (2):"));
+    expect(text.indexOf("Not modelled (2):")).toBeLessThan(text.findIndex((line) => line.startsWith("Frame tree")));
+  });
+
+  it("prints a heading with no lines when nothing is not modelled", () => {
+    expect(lines([])).toContain("Not modelled (0):");
+  });
+
+  it("prints the same description once with the number of places above five", () => {
+    const five = Array.from({ length: 5 }, (_, index) => entry("<Animations>", `A/${index}.xml`, 1));
+    expect(lines(five).filter((line) => line.startsWith("- <Animations>"))).toHaveLength(5);
+    const six = [...five, entry("<Animations>", "A/5.xml", 1, 2), entry("<Gradient>", "A/G.xml", 2)];
+    const text = lines(six);
+    expect(text).toContain("- <Animations> in 6 places x7");
+    expect(text).toContain("- <Gradient> at A/G.xml:2");
+    expect(text.filter((line) => line.startsWith("- <Animations>"))).toHaveLength(1);
+  });
+
+  it("omits an unknown location", () => {
+    expect(lines([entry("frame type Model", null, null)])).toContain("- frame type Model");
   });
 });

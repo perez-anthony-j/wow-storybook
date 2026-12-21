@@ -139,6 +139,19 @@ export const LuaErrorSchema = z.object({
 });
 export type LuaErrorRecord = z.infer<typeof LuaErrorSchema>;
 
+/**
+ * Something in the addon the tool does not implement, as opposed to
+ * something wrong with the addon. Entries with the same `what`, `file` and
+ * `line` are collapsed into one with `count` set to how often it occurred.
+ */
+export const NotModelledSchema = z.object({
+  what: z.string(),
+  file: z.string().nullable(),
+  line: z.number().int().nullable(),
+  count: z.number().int().positive(),
+});
+export type NotModelled = z.infer<typeof NotModelledSchema>;
+
 export const OverlapSchema = z.object({
   a: z.number().int(),
   b: z.number().int(),
@@ -167,6 +180,7 @@ export const LayoutReportSchema = z.object({
   clipped: z.array(ClippedSchema),
   unresolved: z.array(z.number().int()),
   errors: z.array(LuaErrorSchema),
+  notModelled: z.array(NotModelledSchema),
 });
 export type LayoutReport = z.infer<typeof LayoutReportSchema>;
 
@@ -210,6 +224,8 @@ export type LayoutDifference = z.infer<typeof LayoutDifferenceSchema>;
 export const STORY_DIRECTORY = "stories";
 export const STORY_FILE_SUFFIX = ".story.lua";
 export const ADDON_FAKES_DIRECTORY = "stories/fakes";
+/** Path prefix under which `AddonFiles` exposes the fakes the tool ships. */
+export const SHIPPED_FAKES_DIRECTORY = "__fakes__";
 export const DEFAULT_SCREEN = { width: 1365.33, height: 768 } as const;
 export const DEFAULT_LAYOUT_TOLERANCE = 0.5;
 
@@ -280,5 +296,6 @@ export const PreviewResultSchema = z.object({
   story: z.string().nullable(),
   snapshot: FrameSnapshotSchema,
   errors: z.array(LuaErrorSchema),
+  notModelled: z.array(NotModelledSchema),
 });
 export type PreviewResult = z.infer<typeof PreviewResultSchema>;

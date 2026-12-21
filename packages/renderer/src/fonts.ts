@@ -31,9 +31,23 @@ export function createDomTextMeasurer(fontFamilyFor: (font: FontSpec) => string)
   };
 }
 
-/** Registers font files with the document and waits until they are usable. */
+/** The client font files the families in {@link defaultFontFamilyFor} are loaded from. */
+export const CLIENT_FONT_FILES: ReadonlyArray<readonly [family: string, file: string]> = [
+  ["Friz Quadrata TT", "frizqt__.ttf"],
+  ["Arial Narrow", "arialn.ttf"],
+  ["Morpheus", "morpheus.ttf"],
+  ["Skurri", "skurri.ttf"],
+];
+
+/**
+ * Registers font files with the document and waits until they have loaded.
+ * A file the server does not have is skipped, leaving its family to the
+ * system fallbacks.
+ */
 export async function loadFontFaces(sources: readonly FontFaceSource[]): Promise<void> {
   const faces = sources.map((source) => new FontFace(source.family, `url(${JSON.stringify(source.url)})`));
-  await Promise.all(faces.map((face) => face.load()));
-  for (const face of faces) document.fonts.add(face);
+  const loaded = await Promise.allSettled(faces.map((face) => face.load()));
+  for (const result of loaded) {
+    if (result.status === "fulfilled") document.fonts.add(result.value);
+  }
 }

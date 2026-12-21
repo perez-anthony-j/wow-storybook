@@ -1,0 +1,11 @@
+<Ui>
+	<Script file="Widgets.lua"/>
+	<Frame name="PlanWidgetTemplate" virtual="true">
+		<Layers>
+			<Layer>
+				<Texture parentKey="Icon" inherits="PlanIconTemplate"/>
+			</Layer>
+		</Layers>
+	</Frame>
+	<Include file="..\Shared\Shared.xml"/>
+</Ui>

@@ -1,0 +1,13 @@
+<Ui>
+	<Script file="Init.lua"/>
+	<Include file="widgets\WIDGETS.xml"/>
+	<Frame name="PlanFrame" parent="UIParent" inherits="PlanWidgetTemplate"/>
+	<Script>
+		PlanInline = true
+	</Script>
+	<Font name="PlanFont" font="Fonts\FRIZQT__.TTF" height="10"/>
+	<Include file="Missing.xml"/>
+	<Script file="Gone.lua"/>
+	<Include file="Broken.xml"/>
+	<Script file="After.lua"/>
+</Ui>

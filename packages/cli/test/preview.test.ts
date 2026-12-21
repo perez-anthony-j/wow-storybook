@@ -35,6 +35,8 @@ const raw = (url: string, path: string, headers: Record<string, string> = {}): P
     req.end();
   });
 
+const forbidden = { status: 403, body: "forbidden" };
+
 let workDir = "";
 let addonsRoot = "";
 
@@ -70,7 +72,6 @@ describe("addon routes", () => {
 });
 
 describe("addon route hardening", () => {
-  const forbidden = { status: 403, body: "forbidden" };
   let outside = "";
 
   beforeAll(async () => {
@@ -163,6 +164,63 @@ describe("addon route hardening", () => {
   });
 });
 
+describe("shipped fakes and client data routes", () => {
+  it("serves the shipped fakes under the __fakes__ prefix", async () => {
+    const server = await startPreviewServer({ addonsRoot, scope: "Fixture", entry: FAKE_ENTRY });
+    const auth = { "x-preview-token": server.token };
+    try {
+      const listed = JSON.parse((await raw(server.url, "/addons-list?prefix=__fakes__/", auth)).body) as string[];
+      expect(listed.length).toBeGreaterThan(0);
+      expect(listed.every((path) => path.startsWith("__fakes__/") && path.endsWith(".lua"))).toBe(true);
+      expect((await raw(server.url, `/addons/${listed[0]}`, auth)).status).toBe(200);
+      expect(await raw(server.url, "/addons/__fakes__/../src/index.ts", auth)).toEqual(forbidden);
+      expect(await raw(server.url, `/addons/${listed[0]}`)).toEqual(forbidden);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("serves client data files to requests carrying the token in the query", async () => {
+    const clientData = join(workDir, "client");
+    await mkdir(join(clientData, "Fonts"), { recursive: true });
+    await writeFile(join(clientData, "Fonts", "frizqt__.ttf"), "font bytes");
+    await writeFile(join(workDir, "outside.txt"), "outside");
+    const server = await startPreviewServer({ addonsRoot, entry: FAKE_ENTRY, clientData });
+    try {
+      expect(await raw(server.url, `/client/Fonts/frizqt__.ttf?token=${server.token}`)).toEqual({ status: 200, body: "font bytes" });
+      expect(await raw(server.url, "/client/Fonts/frizqt__.ttf")).toEqual(forbidden);
+      expect(await raw(server.url, `/client/Fonts/frizqt__.ttf?token=${"0".repeat(64)}`)).toEqual(forbidden);
+      expect(await raw(server.url, `/client/..%2Foutside.txt?token=${server.token}`)).toEqual(forbidden);
+      expect((await raw(server.url, `/client/Fonts/absent.ttf?token=${server.token}`)).status).toBe(404);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("does not serve workspace files outside the packages through Vite, and sends no CORS headers", async () => {
+    const workspace = fileURLToPath(new URL("../../..", import.meta.url));
+    const server = await startPreviewServer({ addonsRoot, entry: FAKE_ENTRY });
+    try {
+      const outside = await fetch(`${server.url}/@fs${workspace}package.json`, { headers: { origin: "http://localhost:3000" } });
+      expect(outside.status).toBe(403);
+      const inside = await fetch(`${server.url}/@fs${workspace}packages/renderer/src/order.ts`, { headers: { origin: "http://localhost:3000" } });
+      expect(inside.status).toBe(200);
+      expect(inside.headers.get("access-control-allow-origin")).toBeNull();
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("refuses the client route when no client data was given", async () => {
+    const server = await startPreviewServer({ addonsRoot, entry: FAKE_ENTRY });
+    try {
+      expect(await raw(server.url, `/client/Fonts/frizqt__.ttf?token=${server.token}`)).toEqual(forbidden);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
 describe("preview command", () => {
   it("writes a PNG and a report naming the fixture frames", async () => {
     const out = join(workDir, "ok.png");
@@ -183,6 +241,8 @@ describe("preview command", () => {
     const lines = result.text.split("\n");
     expect(lines).toContain("Layout report: Fixture / basic");
     expect(lines).toContain("Errors (0):");
+    expect(lines).toContain("Not modelled (1):");
+    expect(lines).toContain("- <Animations> at Fixture/Frames.xml:4 x2");
     expect(lines).toContain("Overlaps (1):");
     expect(lines).toContain(OVERLAP_LINE);
     expect(lines).toContain("Frame tree (4 nodes, 0 unresolved):");

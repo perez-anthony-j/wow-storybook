@@ -46,6 +46,22 @@ describe("TOC", () => {
     expect((await preview(withoutForever)).printed).toEqual(["mainline"]);
   });
 
+  it("prefers a _Camelot TOC over _Mainline and the plain one, and a _Forever TOC over _Camelot", async () => {
+    const files = {
+      "MyAddon/MyAddon.toc": "Plain.lua",
+      "MyAddon/MyAddon_Mainline.toc": "Mainline.lua",
+      "MyAddon/MyAddon_Camelot.toc": "Camelot.lua",
+      "MyAddon/MyAddon_Forever.toc": "Forever.lua",
+      "MyAddon/Plain.lua": "print('plain')",
+      "MyAddon/Mainline.lua": "print('mainline')",
+      "MyAddon/Camelot.lua": "print('camelot')",
+      "MyAddon/Forever.lua": "print('forever')",
+    };
+    expect((await preview(files)).printed).toEqual(["forever"]);
+    const { "MyAddon/MyAddon_Forever.toc": _forever, ...withoutForever } = files;
+    expect((await preview(withoutForever)).printed).toEqual(["camelot"]);
+  });
+
   it("throws when the addon has no TOC", async () => {
     await expect(preview({ "MyAddon/Core.lua": "" })).rejects.toThrow('No TOC file for addon "MyAddon" under MyAddon/');
   });
@@ -71,23 +87,16 @@ describe("TOC", () => {
     expect(named(result.snapshot.nodes, "SecondFrame")).toBeDefined();
   });
 
-  it("reports each XML file once and loads the Lua files around it", async () => {
+  it("loads XML files in TOC order between the Lua files around them", async () => {
     const session = await preview({
-      "MyAddon/MyAddon.toc": "Before.lua\nFrames.xml\nAfter.lua",
+      "MyAddon/MyAddon.toc": "Before.lua\nFrames.xml\nAfter.lua\nMissing.xml",
       "MyAddon/Before.lua": "print('before')",
-      "MyAddon/Frames.xml": "<Ui/>",
+      "MyAddon/Frames.xml": "<Ui><Script>print('xml')</Script></Ui>",
       "MyAddon/After.lua": "print('after')",
     });
-    expect(session.printed).toEqual(["before", "after"]);
+    expect(session.printed).toEqual(["before", "xml", "after"]);
     expect(session.result().errors).toEqual([
-      {
-        message: "MyAddon/Frames.xml: XML loading is not implemented yet",
-        file: "MyAddon/Frames.xml",
-        line: null,
-        call: null,
-        stack: null,
-        phase: "load",
-      },
+      { message: "Couldn't open MyAddon/Missing.xml", file: "MyAddon/Missing.xml", line: null, call: null, stack: null, phase: "load" },
     ]);
   });
 
@@ -96,6 +105,108 @@ describe("TOC", () => {
     expect(result.errors).toEqual([
       { message: "Couldn't open MyAddon/Missing.lua", file: "MyAddon/Missing.lua", line: null, call: null, stack: null, phase: "load" },
     ]);
+  });
+});
+
+describe("TOC load conditions", () => {
+  const toc = (...lines: string[]) => lines.join("\n");
+  const files = (tocText: string) => ({
+    "MyAddon/MyAddon.toc": tocText,
+    ...Object.fromEntries(["Always", "Camelot", "Standard", "Classic", "Mainline", "Locale", "German", "Both"].map((name) => [`MyAddon/${name}.lua`, `print('${name}')`])),
+  });
+
+  it("loads a file whose game type condition names this client's type and skips one that names another", async () => {
+    const session = await preview(
+      files(toc("Always.lua", "Camelot.lua [AllowLoadGameType camelot]", "Standard.lua [AllowLoadGameType standard]", "Classic.lua [AllowLoadGameType classic, standard]", "Mainline.lua [AllowLoadGameType mainline]")),
+    );
+    expect(session.printed).toEqual(["Always", "Camelot", "Mainline"]);
+    expect(session.result().errors).toEqual([]);
+  });
+
+  it("honours ExcludeLoadGameType and several groups on one line", async () => {
+    const session = await preview(
+      files(
+        toc(
+          "Always.lua [ExcludeLoadGameType standard, classic]",
+          "Camelot.lua [ExcludeLoadGameType camelot]",
+          "Standard.lua [AllowLoadGameType camelot][ExcludeLoadGameType classic, standard]",
+          "Classic.lua [AllowLoadGameType camelot] [ExcludeLoadGameType mainline]",
+          "Both.lua [AllowLoadGameType camelot, standard]\t[AllowLoadTextLocale enUS]",
+        ),
+      ),
+    );
+    expect(session.printed).toEqual(["Always", "Standard", "Both"]);
+  });
+
+  it("loads a file by text locale", async () => {
+    const session = await preview(
+      files(toc("Locale.lua [AllowLoadTextLocale enUS, enGB]", "German.lua [AllowLoadTextLocale deDE]", "Both.lua [AllowLoadTextLocale zhTW, zhCN, enUS]", "Always.lua [ExcludeLoadTextLocale enUS]")),
+    );
+    expect(session.printed).toEqual(["Locale", "Both"]);
+  });
+
+  it("compares condition names and values without regard to case and strips the condition from the file name", async () => {
+    const session = await preview(files(toc("Camelot.lua [allowloadgametype CAMELOT]", "Sub\\Missing.lua [AllowLoadGameType camelot]")));
+    expect(session.printed).toEqual(["Camelot"]);
+    expect(session.result().errors).toEqual([
+      { message: "Couldn't open MyAddon/Sub/Missing.lua", file: "MyAddon/Sub/Missing.lua", line: null, call: null, stack: null, phase: "load" },
+    ]);
+  });
+
+  it("skips a file with an unknown condition and records a load problem naming it", async () => {
+    const session = await preview(files(toc("Always.lua", "Camelot.lua [AllowLoadEnvironment Global]", "Locale.lua [AllowLoadGameType camelot][Frobnicate yes]")));
+    expect(session.printed).toEqual(["Always"]);
+    expect(session.result().errors).toEqual([
+      {
+        message: "MyAddon/MyAddon.toc:2: Unknown TOC load condition [AllowLoadEnvironment] on Camelot.lua",
+        file: "MyAddon/MyAddon.toc",
+        line: 2,
+        call: null,
+        stack: null,
+        phase: "load",
+      },
+      {
+        message: "MyAddon/MyAddon.toc:3: Unknown TOC load condition [Frobnicate] on Locale.lua",
+        file: "MyAddon/MyAddon.toc",
+        line: 3,
+        call: null,
+        stack: null,
+        phase: "load",
+      },
+    ]);
+  });
+
+  it("does not take a bracket inside a file name for a condition", async () => {
+    const session = await preview({ "MyAddon/MyAddon.toc": "[Odd]Name.lua", "MyAddon/[Odd]Name.lua": "print('odd')" });
+    expect(session.printed).toEqual(["odd"]);
+  });
+});
+
+describe("byte-order marks", () => {
+  it("are removed from Lua, XML and TOC files before they run or parse", async () => {
+    const session = await preview({
+      "MyAddon/MyAddon.toc": "\uFEFF## Title: Marked\nCore.lua\nFrames.xml",
+      "MyAddon/Core.lua": "\uFEFFprint('core', GetAddOnMetadata('MyAddon', 'Title'))",
+      "MyAddon/Frames.xml": "\uFEFF<Ui><Script file=\"Inner.lua\"/></Ui>",
+      "MyAddon/Inner.lua": "\uFEFFprint('inner')",
+    });
+    expect(session.printed).toEqual(["core Marked", "inner"]);
+    expect(session.result().errors).toEqual([]);
+  });
+
+  it("are removed from shipped fakes, addon fakes and the story", async () => {
+    const session = await preview(
+      {
+        "MyAddon/MyAddon.toc": "Core.lua",
+        "MyAddon/Core.lua": "print('core', Marker)",
+        "MyAddon/stories/fakes/mark.lua": "\uFEFFMarker = 'fake'",
+        "MyAddon/stories/run.story.lua": "\uFEFFprint('story')",
+      },
+      "MyAddon",
+      "run",
+    );
+    expect(session.printed).toEqual(["core fake", "story"]);
+    expect(session.result().errors).toEqual([]);
   });
 });
 

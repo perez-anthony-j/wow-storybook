@@ -1,4 +1,4 @@
-import type { FrameSnapshot, LayoutReport, LuaErrorRecord } from "@wow-storybook/contracts";
+import type { FrameSnapshot, LayoutReport, LuaErrorRecord, NotModelled } from "@wow-storybook/contracts";
 import { analyzeLayout } from "./analysis.ts";
 
 export interface BuildReportInput {
@@ -7,6 +7,7 @@ export interface BuildReportInput {
   clientBuild: string | null;
   snapshot: FrameSnapshot;
   errors: LuaErrorRecord[];
+  notModelled: NotModelled[];
 }
 
 /** Combines a snapshot, its layout analysis and the Lua errors into a report. */

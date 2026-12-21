@@ -1,7 +1,6 @@
 import type { AddonFiles, LuaRuntime, PreviewResult } from "@wow-storybook/contracts";
-import { createDomTextMeasurer, defaultFontFamilyFor, loadFontFaces } from "./fonts.ts";
+import { CLIENT_FONT_FILES, createDomTextMeasurer, defaultFontFamilyFor, loadFontFaces } from "./fonts.ts";
 import type { TextMeasurer } from "@wow-storybook/engine";
-import type { FontFaceSource } from "./fonts.ts";
 import { paintSnapshot } from "./paint.ts";
 import type { PaintOptions } from "./paint.ts";
 
@@ -30,7 +29,6 @@ export interface PageDependencies {
   runPreview: RunPreview;
   createLua: () => Promise<LuaRuntime>;
   paint?: PaintOptions;
-  fontFaces?: readonly FontFaceSource[];
 }
 
 export function createHttpAddonFiles(origin: string, token: string): AddonFiles {
@@ -48,8 +46,9 @@ export function createHttpAddonFiles(origin: string, token: string): AddonFiles 
 }
 
 /**
- * Runs the addon named by the page's query string, paints the result into
- * `container` and publishes the outcome on `window.__preview`.
+ * Loads the client fonts the server has, runs the addon named by the page's
+ * query string, paints the result into `container` and publishes the
+ * outcome on `window.__preview`.
  */
 export async function startPreviewPage(dependencies: PageDependencies, container: HTMLElement): Promise<void> {
   const query = new URLSearchParams(window.location.search);
@@ -58,7 +57,9 @@ export async function startPreviewPage(dependencies: PageDependencies, container
   try {
     if (addon === null) throw new Error("missing addon query parameter");
     if (token === null) throw new Error("missing token hash parameter");
-    await loadFontFaces(dependencies.fontFaces ?? []);
+    await loadFontFaces(
+      CLIENT_FONT_FILES.map(([family, file]) => ({ family, url: `${window.location.origin}/client/Fonts/${file}?token=${token}` })),
+    );
     const result = await dependencies.runPreview({
       lua: await dependencies.createLua(),
       files: createHttpAddonFiles(window.location.origin, token),

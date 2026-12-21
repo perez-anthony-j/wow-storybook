@@ -1,7 +1,8 @@
-import type { FrameNode, LayoutReport, LuaErrorRecord, Rect } from "@wow-storybook/contracts";
+import type { FrameNode, LayoutReport, LuaErrorRecord, NotModelled, Rect } from "@wow-storybook/contracts";
 import { clippedDescendantCounts } from "./analysis.ts";
 
 const MAX_LABEL_TEXT = 40;
+const MAX_NOT_MODELLED_PLACES = 5;
 const WOW_ESCAPE = /\|(?:c[0-9a-fA-F]{8}|r|n|\||H[^|]*\|h|h|T[^|]*\|t|A[^|]*\|a)/g;
 
 const round = (value: number): number => Math.round(value * 100) / 100;
@@ -30,7 +31,22 @@ function formatError(error: LuaErrorRecord): string {
   return `- ${error.message}${location}${call} phase=${error.phase}`;
 }
 
-/** Renders a report as compact plain text: errors, overlaps, clipping, then the frame tree. */
+function formatNotModelled(entries: readonly NotModelled[]): string[] {
+  const groups = new Map<string, NotModelled[]>();
+  for (const entry of entries) groups.set(entry.what, [...(groups.get(entry.what) ?? []), entry]);
+  return [...groups].flatMap(([what, places]) => {
+    if (places.length > MAX_NOT_MODELLED_PLACES) {
+      const total = places.reduce((sum, place) => sum + place.count, 0);
+      return [`- ${what} in ${places.length} places${total > places.length ? ` x${total}` : ""}`];
+    }
+    return places.map((place) => {
+      const location = place.file === null ? "" : ` at ${place.file}${place.line === null ? "" : `:${place.line}`}`;
+      return `- ${what}${location}${place.count > 1 ? ` x${place.count}` : ""}`;
+    });
+  });
+}
+
+/** Renders a report as compact plain text: errors, overlaps, clipping, what is not modelled, then the frame tree. */
 export function formatReport(report: LayoutReport): string {
   const nodes = new Map(report.snapshot.nodes.map((node) => [node.id, node]));
   const children = new Map<number | null, FrameNode[]>();
@@ -80,6 +96,9 @@ export function formatReport(report: LayoutReport): string {
     const tail = affected === 0 ? "" : `, ${plural(affected)} clipped the same way`;
     lines.push(`- ${describe(entry.node)} clipped by ${by}, ${remaining}${tail}`);
   }
+
+  lines.push("", `Not modelled (${report.notModelled.length}):`);
+  lines.push(...formatNotModelled(report.notModelled));
 
   lines.push("", `Frame tree (${report.snapshot.nodes.length} nodes, ${report.unresolved.length} unresolved):`);
   const walk = (node: FrameNode, depth: number): void => {

@@ -47,6 +47,7 @@ describe("contracts", () => {
       clipped: [],
       unresolved: [],
       errors: [{ message: "attempt to call a nil value", file: "Example/Core.lua", line: 12, call: "C_Item.GetItemInfo", stack: null, phase: "load" }],
+      notModelled: [{ what: "<Animations>", file: "Example/Frames.xml", line: 9, count: 3 }],
     };
     expect(LayoutReportSchema.parse(report)).toEqual(report);
   });

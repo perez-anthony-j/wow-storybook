@@ -1,0 +1,115 @@
+<Ui>
+	<Frame name="BaseTemplate" mixin="BaseMixin" hidden="true" alpha="0.5" frameStrata="LOW" customA="base" virtual="true">
+		<Size x="100" y="50"/>
+		<Anchors>
+			<Anchor point="TOPLEFT"/>
+		</Anchors>
+		<KeyValues>
+			<KeyValue key="from" value="base"/>
+		</KeyValues>
+		<Layers>
+			<Layer level="BACKGROUND">
+				<Texture parentKey="Bg" inherits="FillTemplate"/>
+			</Layer>
+		</Layers>
+		<Frames>
+			<Frame parentKey="BaseChild"/>
+		</Frames>
+		<NormalTexture atlas="base-normal" alphaMode="ADD"/>
+		<Scripts>
+			<OnLoad method="OnLoad"/>
+			<OnShow function="Base_OnShow"/>
+			<OnHide function="Base_OnHide"/>
+			<OnEvent function="Base_OnEvent"/>
+		</Scripts>
+	</Frame>
+
+	<Frame name="ExtraTemplate" mixin="ExtraMixin" alpha="0.8" customA="extra" customB="extra" virtual="true">
+		<Size y="60"/>
+		<Anchors>
+			<Anchor point="BOTTOMRIGHT"/>
+		</Anchors>
+		<KeyValues>
+			<KeyValue key="from" value="extra"/>
+		</KeyValues>
+		<Frames>
+			<Frame parentKey="ExtraChild"/>
+		</Frames>
+		<NormalTexture file="extra-normal"/>
+		<Scripts>
+			<OnLoad function="Extra_OnLoad" inherit="prepend"/>
+			<OnShow function="Extra_OnShow"/>
+		</Scripts>
+	</Frame>
+
+	<Texture name="FillTemplate" file="fill" virtual="true">
+		<Color r="1" g="1" b="1"/>
+	</Texture>
+
+	<Button name="Leaf" inherits="BaseTemplate, extratemplate" mixin="LeafMixin" alpha="1">
+		<Size x="120"/>
+		<Anchors>
+			<Anchor point="CENTER"/>
+		</Anchors>
+		<Frames>
+			<Frame parentKey="OwnChild" inherits="ChildTemplate"/>
+		</Frames>
+		<NormalTexture alphaMode="BLEND"/>
+		<Scripts>
+			<OnLoad function="Leaf_OnLoad" inherit="append"/>
+			<OnHide function="Leaf_OnHide" inherit="prepend"/>
+			<OnEvent function="Leaf_OnEvent"/>
+		</Scripts>
+	</Button>
+
+	<Frame name="ChildTemplate" virtual="true">
+		<Size x="5" y="5"/>
+	</Frame>
+
+	<Frame name="MiddleTemplate" inherits="BaseTemplate" alpha="0.6" virtual="true">
+		<Scripts>
+			<OnShow function="Middle_OnShow" inherit="append"/>
+		</Scripts>
+	</Frame>
+	<Frame name="Deep" inherits="MiddleTemplate">
+		<Scripts>
+			<OnShow function="Deep_OnShow" inherit="prepend"/>
+		</Scripts>
+	</Frame>
+
+	<Frame name="CycleA" inherits="CycleB" virtual="true"/>
+	<Frame name="CycleB" inherits="CycleA" virtual="true"/>
+	<Frame name="Selfish" inherits="Selfish" virtual="true"/>
+	<Frame name="Nest" virtual="true">
+		<Frames>
+			<Frame parentKey="Inner" inherits="Nest"/>
+		</Frames>
+	</Frame>
+
+	<Frame name="Orphan" inherits="MissingTemplate, BaseTemplate"/>
+	<Frame name="Confused" inherits="FillTemplate, LabelTemplate"/>
+
+	<FontString name="LabelTemplate" justifyH="LEFT" mixin="LabelMixin" virtual="true">
+		<Color r="0.5" g="0.5" b="0.5"/>
+	</FontString>
+	<Frame name="WithLabel">
+		<Layers>
+			<Layer>
+				<FontString parentKey="Label" inherits="SomeFontObject, LabelTemplate" text="Hi"/>
+			</Layer>
+		</Layers>
+		<ButtonText inherits="LabelTemplate"/>
+	</Frame>
+
+	<Button name="FancyButton" intrinsic="true" mixin="FancyMixin">
+		<Size x="1" y="1"/>
+		<Scripts>
+			<OnLoad method="FancyOnLoad"/>
+		</Scripts>
+	</Button>
+	<FancyButton name="UsesFancy" inherits="ChildTemplate">
+		<Scripts>
+			<OnLoad method="OnLoad" inherit="prepend"/>
+		</Scripts>
+	</FancyButton>
+</Ui>

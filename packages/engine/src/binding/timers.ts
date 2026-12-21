@@ -1,4 +1,5 @@
 import type { LuaFunctionRef, LuaRuntime, LuaTableRef, LuaValue } from "@wow-storybook/contracts";
+import { ScrollFrame } from "../frames/index.ts";
 import type { ErrorLog } from "./errors.ts";
 import { isFunction, isTable, type WidgetBinding } from "./widgets.ts";
 
@@ -19,7 +20,8 @@ interface Timer {
 /**
  * The preview's clock. Time moves only when `advance` is called; each call is
  * one client frame: every timer due by the new time fires once, in due order,
- * then `OnUpdate` runs on visible frames with the whole step as `elapsed`.
+ * then `OnUpdate` runs on visible frames with the whole step as `elapsed`,
+ * then scroll frames whose scroll range changed run `OnScrollRangeChanged`.
  * A timer created during a frame fires on a later frame at the earliest.
  * `GetTime` and `GetTimePreciseSec` read this clock.
  */
@@ -77,6 +79,8 @@ export class Clock {
       if (this.timers.includes(timer)) timer.due = this.time + timer.interval;
     }
     this.widgets.update(seconds);
+    for (const frame of this.widgets.system.allFrames()) if (frame instanceof ScrollFrame) frame.refreshScrollRange();
+    this.widgets.system.input.refreshHover();
   }
 
   private schedule(method: string, seconds: LuaValue | undefined, callback: LuaValue | undefined, iterations: number | null, withHandle: boolean): LuaTableRef | undefined {

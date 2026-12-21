@@ -1,5 +1,13 @@
-export { WidgetError } from "./errors.ts";
-export { Button, CheckButton, EditBox, Frame, ScrollFrame, Slider, StatusBar } from "./frame.ts";
+export type { ColorResult } from "./args.ts";
+export { UnknownFrameTypeError, WidgetError } from "./errors.ts";
+export { Font } from "./fontobject.ts";
+export { GameTooltip } from "./tooltip.ts";
+export { Button, CheckButton } from "./button.ts";
+export { EditBox } from "./editbox.ts";
+export { Frame } from "./frame.ts";
+export { InputController } from "./input.ts";
+export { Slider, StatusBar } from "./range.ts";
+export { ScrollFrame } from "./scroll.ts";
 export {
   FontString,
   LayeredRegion,
@@ -9,14 +17,13 @@ export {
   Texture,
   TextureBase,
   type Anchor,
-  type ColorResult,
   type EndpointResult,
   type ObjectTypes,
   type PointResult,
   type RectResult,
   type ScreenRect,
 } from "./region.ts";
-export { FrameSystem, unknownTextureInfo, type ScreenSize, type TextureInfo, type TextureKind, type TextureSize } from "./system.ts";
+export { FrameSystem, noScripts, unknownTextureInfo, type ScreenSize, type ScriptHost, type TextureInfo, type TextureKind, type TextureSize } from "./system.ts";
 export {
   fakeTextMeasurer,
   layoutText,

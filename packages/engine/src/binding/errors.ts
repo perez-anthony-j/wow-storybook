@@ -1,4 +1,4 @@
-import type { LuaCallResult, LuaErrorRecord, LuaFunctionRef, LuaRuntime, LuaValue } from "@wow-storybook/contracts";
+import type { LuaCallResult, LuaErrorRecord, LuaFunctionRef, LuaRuntime, LuaValue, NotModelled } from "@wow-storybook/contracts";
 
 export type Phase = LuaErrorRecord["phase"];
 type LuaError = NonNullable<LuaCallResult["error"]>;
@@ -9,6 +9,25 @@ const TRACEBACK_LINE = /^\s*(.+?):(\d+):/;
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * What a preview run met that the tool does not implement. Records with the
+ * same description and location are collapsed and counted.
+ */
+export class NotModelledLog {
+  private readonly byKey = new Map<string, NotModelled>();
+
+  get records(): NotModelled[] {
+    return [...this.byKey.values()].map((entry) => ({ ...entry }));
+  }
+
+  record(what: string, file: string | null, line: number | null): void {
+    const key = JSON.stringify([what, file, line]);
+    const existing = this.byKey.get(key);
+    if (existing === undefined) this.byKey.set(key, { what, file, line, count: 1 });
+    else existing.count += 1;
+  }
 }
 
 /**
@@ -54,13 +73,15 @@ export class ErrorLog {
 
   /** Records `message` at the first frame of `stack`, a traceback from `debugstack`. */
   recordAt(message: string, call: string, stack: string): void {
+    const at = this.locate(stack);
+    if (at === null) this.record({ message, file: null, line: null, call, stack });
+    else this.record({ message: `${at.file}:${at.line}: ${message}`, file: at.file, line: at.line, call, stack });
+  }
+
+  /** The file and line of the first frame of `stack`, a traceback from `debugstack`, with a shortened chunk name resolved to the full one. */
+  locate(stack: string): { file: string; line: number } | null {
     const match = TRACEBACK_LINE.exec(stack);
-    if (match === null) {
-      this.record({ message, file: null, line: null, call, stack });
-      return;
-    }
-    const file = this.resolveFile(match[1] ?? "");
-    this.record({ message: `${file}:${match[2]}: ${message}`, file, line: Number(match[2]), call, stack });
+    return match === null ? null : { file: this.resolveFile(match[1] ?? ""), line: Number(match[2]) };
   }
 
   private during(phase: Phase, action: () => LuaCallResult): LuaCallResult {

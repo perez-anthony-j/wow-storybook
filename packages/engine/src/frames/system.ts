@@ -1,9 +1,16 @@
 import { DEFAULT_SCREEN, type FrameNode, type FrameSnapshot } from "@wow-storybook/contracts";
 import { optionalString } from "./args.ts";
-import { WidgetError } from "./errors.ts";
-import { Button, CheckButton, EditBox, Frame, ScrollFrame, Slider, StatusBar } from "./frame.ts";
+import { UnknownFrameTypeError, WidgetError } from "./errors.ts";
+import { Button, CheckButton } from "./button.ts";
+import { EditBox } from "./editbox.ts";
+import { Font } from "./fontobject.ts";
+import { Frame } from "./frame.ts";
+import { InputController } from "./input.ts";
+import { Slider, StatusBar } from "./range.ts";
 import { Region, type ScreenRect } from "./region.ts";
+import { ScrollFrame } from "./scroll.ts";
 import type { TextMeasurer } from "./text.ts";
+import { GameTooltip } from "./tooltip.ts";
 
 type FrameConstructor = new (system: FrameSystem, name: string | null, parent: Frame | null) => Frame;
 
@@ -15,7 +22,11 @@ const FRAME_CONSTRUCTORS = new Map<string, FrameConstructor>([
   ["scrollframe", ScrollFrame],
   ["slider", Slider],
   ["statusbar", StatusBar],
+  ["gametooltip", GameTooltip],
 ]);
+
+const DEFAULT_FONT_PATH = "Fonts\\FRIZQT__.TTF";
+const DEFAULT_FONT_HEIGHT = 12;
 
 export interface ScreenSize {
   readonly width: number;
@@ -40,6 +51,18 @@ export interface TextureInfo {
   textureInfo(kind: TextureKind, name: string): TextureSize | null;
 }
 
+/**
+ * Runs the script `script` of `frame` with `args` after `self`, if the frame
+ * has a handler for it, and is told of each region that is given a global
+ * name so that it can publish it under that name.
+ */
+export interface ScriptHost {
+  runScript(frame: Frame, script: string, args: readonly unknown[]): void;
+  regionNamed(region: Region): void;
+}
+
+export const noScripts: ScriptHost = { runScript: () => {}, regionNamed: () => {} };
+
 export const unknownTextureInfo: TextureInfo = { textureInfo: () => null };
 
 /**
@@ -54,14 +77,23 @@ export class FrameSystem {
   /** Frames without a parent, in creation order. */
   readonly rootFrames: Frame[] = [];
   readonly UIParent: Frame;
+  readonly input: InputController;
+  /** The font object of a Button's text, and of tooltip lines, until something else is given. */
+  readonly defaultFont: Font;
+  /** Where widget events such as `OnClick` and `OnValueChanged` go; replaced by whoever runs the scripts. */
+  scripts: ScriptHost = noScripts;
   private layoutVersion = 0;
   private lastId = 0;
   private readonly names = new Map<string, Region>();
+  private readonly fonts = new Map<string, Font>();
 
   constructor(measurer: TextMeasurer, screen: ScreenSize = DEFAULT_SCREEN, textures: TextureInfo = unknownTextureInfo) {
     this.measurer = measurer;
     this.screen = screen;
     this.textures = textures;
+    this.input = new InputController(this);
+    this.defaultFont = new Font(this, null);
+    this.defaultFont.SetFont(DEFAULT_FONT_PATH, DEFAULT_FONT_HEIGHT, "");
     this.UIParent = new Frame(this, "UIParent", null);
     this.UIParent.SetAllPoints();
   }
@@ -76,13 +108,33 @@ export class FrameSystem {
 
   /** Assigns the next id and records the global name. */
   register(region: Region, name: string | null): number {
-    if (name !== null) this.names.set(name, region);
+    if (name !== null) {
+      this.names.set(name, region);
+      this.scripts.regionNamed(region);
+    }
     this.lastId += 1;
     return this.lastId;
   }
 
   findByName(name: string): Region | undefined {
     return this.names.get(name);
+  }
+
+  /** Records a named font object so it can be found by that name. */
+  registerFont(font: Font, name: string | null): void {
+    if (name !== null) this.fonts.set(name, font);
+  }
+
+  findFont(name: string): Font | undefined {
+    return this.fonts.get(name);
+  }
+
+  /** Nil gives null; anything else must be a font object or the name of one or `usage` is thrown. */
+  resolveOptionalFont(value: unknown, usage: string): Font | null {
+    if (value === undefined || value === null) return null;
+    const font = value instanceof Font ? value : typeof value === "string" ? this.fonts.get(value) : undefined;
+    if (font === undefined) throw new WidgetError(usage);
+    return font;
   }
 
   /** A frame given as an object or a global name, or null when it is neither. */
@@ -107,7 +159,7 @@ export class FrameSystem {
   CreateFrame(frameType: unknown, name?: unknown, parent?: unknown): Frame {
     const usage = "Usage: CreateFrame(frameType [, name, parent, template, id])";
     const constructor = typeof frameType === "string" ? FRAME_CONSTRUCTORS.get(frameType.toLowerCase()) : undefined;
-    if (constructor === undefined) throw new WidgetError(`CreateFrame: Unknown frame type '${String(frameType)}'`);
+    if (constructor === undefined) throw new UnknownFrameTypeError(`CreateFrame: Unknown frame type '${String(frameType)}'`);
     const frameName = optionalString(name, usage);
     return new constructor(this, frameName, this.resolveOptionalFrame(parent, usage));
   }

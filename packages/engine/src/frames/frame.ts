@@ -1,5 +1,5 @@
-import { FrameStrataSchema, type FrameNode, type FrameStrata } from "@wow-storybook/contracts";
-import { checkEnum, checkNumber, luaTruthy, optionalString } from "./args.ts";
+import { AnchorPointSchema, FrameStrataSchema, type AnchorPoint, type FrameNode, type FrameStrata } from "@wow-storybook/contracts";
+import { checkEnum, checkNumber, luaTruthy, optionalNumber, optionalString } from "./args.ts";
 import { WidgetError } from "./errors.ts";
 import {
   FontString,
@@ -14,15 +14,10 @@ import {
   type ObjectTypes,
   type ScreenRect,
 } from "./region.ts";
+import type { ScrollFrame } from "./scroll.ts";
 import type { FrameSystem } from "./system.ts";
 
-const FRAME_TYPES = objectTypes(SCRIPT_REGION_TYPES, "Frame");
-const BUTTON_TYPES = objectTypes(FRAME_TYPES, "Button");
-const CHECK_BUTTON_TYPES = objectTypes(BUTTON_TYPES, "CheckButton");
-const EDIT_BOX_TYPES = objectTypes(FRAME_TYPES, "EditBox");
-const SCROLL_FRAME_TYPES = objectTypes(FRAME_TYPES, "ScrollFrame");
-const SLIDER_TYPES = objectTypes(FRAME_TYPES, "Slider");
-const STATUS_BAR_TYPES = objectTypes(FRAME_TYPES, "StatusBar");
+export const FRAME_TYPES = objectTypes(SCRIPT_REGION_TYPES, "Frame");
 
 const MAX_FRAME_LEVEL = 10000;
 
@@ -40,8 +35,20 @@ export class Frame extends Region {
   private fixedStrata = false;
   private fixedLevel = false;
   private toplevel = false;
+  private frameId = 0;
   protected clipsChildren = false;
   protected mouseEnabled = false;
+  private mouseWheelEnabled = false;
+  private keyboardEnabled = false;
+  private movable = false;
+  private clampedToScreen = false;
+  private userPlaced = false;
+  private resizable = false;
+  private resizeBounds: readonly [minWidth: number, minHeight: number, maxWidth: number | null, maxHeight: number | null] = [0, 0, null, null];
+  private propagateKeyboard = false;
+  private readonly attributes = new Map<string, unknown>();
+  private hitInsets: readonly [left: number, right: number, top: number, bottom: number] = [0, 0, 0, 0];
+  private dragButtons: ReadonlySet<string> = new Set();
   private scrollOwner: ScrollFrame | null = null;
 
   constructor(system: FrameSystem, name: string | null, parent: Frame | null) {
@@ -121,10 +128,16 @@ export class Frame extends Region {
     return new Line(this.system, optionalString(name, usage), this, layer, level);
   }
 
-  CreateFontString(name?: unknown, drawLayer?: unknown): FontString {
+  /** A template that names font objects, comma separated, gives the font string the last of them that exists; other templates are ignored. */
+  CreateFontString(name?: unknown, drawLayer?: unknown, template?: unknown): FontString {
     const usage = `Usage: ${this.label()}:CreateFontString([name, drawLayer, templateName])`;
     const [layer, level] = checkDrawLayer(drawLayer, undefined, usage);
-    return new FontString(this.system, optionalString(name, usage), this, layer, level);
+    const fontString = new FontString(this.system, optionalString(name, usage), this, layer, level);
+    for (const fontName of (optionalString(template, usage) ?? "").split(",")) {
+      const font = this.system.findFont(fontName.trim());
+      if (font !== undefined) fontString.SetFontObject(font);
+    }
+    return fontString;
   }
 
   private applyStrata(strata: FrameStrata): void {
@@ -171,6 +184,14 @@ export class Frame extends Region {
     return this.fixedLevel;
   }
 
+  SetID(id: unknown): void {
+    this.frameId = Math.trunc(checkNumber(id, `Usage: ${this.label()}:SetID(ID)`));
+  }
+
+  GetID(): number {
+    return this.frameId;
+  }
+
   SetToplevel(toplevel: unknown): void {
     this.toplevel = luaTruthy(toplevel);
   }
@@ -205,6 +226,159 @@ export class Frame extends Region {
 
   IsMouseEnabled(): boolean {
     return this.mouseEnabled;
+  }
+
+  EnableMouseWheel(enable: unknown): void {
+    this.mouseWheelEnabled = luaTruthy(enable);
+  }
+
+  IsMouseWheelEnabled(): boolean {
+    return this.mouseWheelEnabled;
+  }
+
+  EnableKeyboard(enable: unknown): void {
+    this.keyboardEnabled = luaTruthy(enable);
+  }
+
+  IsKeyboardEnabled(): boolean {
+    return this.keyboardEnabled;
+  }
+
+  /** Positive insets shrink the area that receives the mouse. */
+  SetHitRectInsets(left: unknown, right: unknown, top: unknown, bottom: unknown): void {
+    const usage = `Usage: ${this.label()}:SetHitRectInsets(left, right, top, bottom)`;
+    this.hitInsets = [checkNumber(left, usage), checkNumber(right, usage), checkNumber(top, usage), checkNumber(bottom, usage)];
+  }
+
+  GetHitRectInsets(): [left: number, right: number, top: number, bottom: number] {
+    return [...this.hitInsets];
+  }
+
+  /** The area that receives the mouse, in screen units, or null when the frame has no rectangle. */
+  hitRect(): ScreenRect | null {
+    const rect = this.screenRect();
+    if (rect === null) return null;
+    const scale = this.GetEffectiveScale();
+    const [left, right, top, bottom] = this.hitInsets;
+    return {
+      left: rect.left + left * scale,
+      bottom: rect.bottom + bottom * scale,
+      width: rect.width - (left + right) * scale,
+      height: rect.height - (top + bottom) * scale,
+    };
+  }
+
+  /** `RegisterForDrag("LeftButton", ...)`; no arguments stops the frame being dragged. */
+  RegisterForDrag(...buttons: unknown[]): void {
+    const usage = `Usage: ${this.label()}:RegisterForDrag(["button1" [, "button2"...]])`;
+    this.dragButtons = new Set(
+      buttons.map((button) => {
+        if (typeof button !== "string") throw new WidgetError(usage);
+        return button.toLowerCase();
+      }),
+    );
+  }
+
+  registersDrag(button: string): boolean {
+    return this.dragButtons.has(button.toLowerCase());
+  }
+
+  SetMovable(movable: unknown): void {
+    this.movable = luaTruthy(movable);
+  }
+
+  IsMovable(): boolean {
+    return this.movable;
+  }
+
+  SetClampedToScreen(clamped: unknown): void {
+    this.clampedToScreen = luaTruthy(clamped);
+  }
+
+  IsClampedToScreen(): boolean {
+    return this.clampedToScreen;
+  }
+
+  SetUserPlaced(userPlaced: unknown): void {
+    this.userPlaced = luaTruthy(userPlaced);
+  }
+
+  IsUserPlaced(): boolean {
+    return this.userPlaced;
+  }
+
+  SetResizable(resizable: unknown): void {
+    this.resizable = luaTruthy(resizable);
+  }
+
+  IsResizable(): boolean {
+    return this.resizable;
+  }
+
+  /** The maximum width and height may be left out for no maximum. */
+  SetResizeBounds(minWidth: unknown, minHeight: unknown, maxWidth?: unknown, maxHeight?: unknown): void {
+    const usage = `Usage: ${this.label()}:SetResizeBounds(minWidth, minHeight [, maxWidth, maxHeight])`;
+    const maximum = (value: unknown) => (value === undefined || value === null ? null : checkNumber(value, usage));
+    this.resizeBounds = [optionalNumber(minWidth, 0, usage), optionalNumber(minHeight, 0, usage), maximum(maxWidth), maximum(maxHeight)];
+  }
+
+  GetResizeBounds(): [minWidth: number, minHeight: number, maxWidth: number | null, maxHeight: number | null] {
+    return [...this.resizeBounds];
+  }
+
+  /** Sets the size, held between the resize bounds. */
+  resizeTo(width: number, height: number): void {
+    const [minWidth, minHeight, maxWidth, maxHeight] = this.resizeBounds;
+    this.SetSize(Math.min(maxWidth ?? Infinity, Math.max(minWidth, width)), Math.min(maxHeight ?? Infinity, Math.max(minHeight, height)));
+  }
+
+  SetPropagateKeyboardInput(propagate: unknown): void {
+    this.propagateKeyboard = luaTruthy(propagate);
+  }
+
+  GetPropagateKeyboardInput(): boolean {
+    return this.propagateKeyboard;
+  }
+
+  /** Setting an attribute to a value it does not hold runs `OnAttributeChanged` with the name and the new value; nil removes it. */
+  SetAttribute(name: unknown, value?: unknown): void {
+    if (typeof name !== "string") throw new WidgetError(`Usage: ${this.label()}:SetAttribute("name", value)`);
+    const previous = this.attributes.get(name);
+    if (value === undefined || value === null) this.attributes.delete(name);
+    else this.attributes.set(name, value);
+    if (!Object.is(previous, value ?? undefined)) this.system.scripts.runScript(this, "OnAttributeChanged", [name, value ?? null]);
+  }
+
+  GetAttribute(name: unknown): unknown {
+    if (typeof name !== "string") throw new WidgetError(`Usage: ${this.label()}:GetAttribute("name")`);
+    return this.attributes.get(name) ?? null;
+  }
+
+  /** Follows the pointer until `StopMovingOrSizing`, when the frame is movable. */
+  StartMoving(): void {
+    this.system.input.startMoving(this);
+  }
+
+  /**
+   * Resizes the frame from the corner or edge `point` (bottom right by
+   * default) as the pointer moves, until `StopMovingOrSizing`, when the frame
+   * is resizable. Only the size changes; the anchors stay as they are.
+   */
+  StartSizing(point?: unknown): void {
+    const usage = `Usage: ${this.label()}:StartSizing(["point"])`;
+    const corner: AnchorPoint = point === undefined || point === null ? "BOTTOMRIGHT" : checkEnum(point, AnchorPointSchema.options, usage);
+    this.system.input.startSizing(this, corner);
+  }
+
+  StopMovingOrSizing(): void {
+    this.system.input.stopMoving();
+  }
+
+  /** Re-anchors the frame so its bottom-left corner is at `left`, `bottom` in screen units. */
+  placeAt(left: number, bottom: number): void {
+    const scale = this.GetEffectiveScale();
+    this.ClearAllPoints();
+    this.SetPoint("BOTTOMLEFT", this.system.UIParent, "BOTTOMLEFT", left / scale, bottom / scale);
   }
 
   SetClipsChildren(clips: unknown): void {
@@ -245,113 +419,5 @@ export class Frame extends Region {
       clipsChildren: this.clipsChildren,
       mouseEnabled: this.mouseEnabled,
     };
-  }
-}
-
-export class Button extends Frame {
-  protected override mouseEnabled = true;
-
-  protected override objectTypes(): ObjectTypes {
-    return BUTTON_TYPES;
-  }
-}
-
-export class CheckButton extends Button {
-  protected override objectTypes(): ObjectTypes {
-    return CHECK_BUTTON_TYPES;
-  }
-}
-
-export class EditBox extends Frame {
-  protected override mouseEnabled = true;
-
-  protected override objectTypes(): ObjectTypes {
-    return EDIT_BOX_TYPES;
-  }
-}
-
-/**
- * Clips its children and shows one scroll child, placed with its top-left at
- * the scroll frame's top-left moved left by the horizontal scroll and up by
- * the vertical scroll, whatever the child's own anchors say.
- */
-export class ScrollFrame extends Frame {
-  protected override clipsChildren = true;
-  private scrollChild: Frame | null = null;
-  private horizontalScroll = 0;
-  private verticalScroll = 0;
-
-  protected override objectTypes(): ObjectTypes {
-    return SCROLL_FRAME_TYPES;
-  }
-
-  SetScrollChild(child: unknown): void {
-    const frame = this.system.resolveFrame(child);
-    if (frame === null) throw new WidgetError(`Usage: ${this.label()}:SetScrollChild(child)`);
-    frame.setScrollOwner(this);
-    if (this.scrollChild !== frame) this.scrollChild?.setScrollOwner(null);
-    if (frame.GetParent() !== this) frame.SetParent(this);
-    this.scrollChild = frame;
-    this.system.invalidate();
-  }
-
-  GetScrollChild(): Frame | null {
-    return this.scrollChild;
-  }
-
-  SetHorizontalScroll(offset: unknown): void {
-    this.horizontalScroll = checkNumber(offset, `Usage: ${this.label()}:SetHorizontalScroll(offset)`);
-    this.system.invalidate();
-  }
-
-  GetHorizontalScroll(): number {
-    return this.horizontalScroll;
-  }
-
-  SetVerticalScroll(offset: unknown): void {
-    this.verticalScroll = checkNumber(offset, `Usage: ${this.label()}:SetVerticalScroll(offset)`);
-    this.system.invalidate();
-  }
-
-  GetVerticalScroll(): number {
-    return this.verticalScroll;
-  }
-
-  private scrollRange(axis: "width" | "height"): number {
-    const frame = this.screenRect();
-    const child = this.scrollChild?.screenRect() ?? null;
-    if (frame === null || child === null) return 0;
-    return Math.max(0, (child[axis] - frame[axis]) / this.GetEffectiveScale());
-  }
-
-  GetHorizontalScrollRange(): number {
-    return this.scrollRange("width");
-  }
-
-  GetVerticalScrollRange(): number {
-    return this.scrollRange("height");
-  }
-
-  UpdateScrollChildRect(): void {
-    this.system.invalidate();
-  }
-
-  /** Screen position of the scroll child's top-left corner, for a child at effective scale `scale`. */
-  scrollChildOrigin(scale: number): [left: number, top: number] | null {
-    const frame = this.screenRect();
-    if (frame === null) return null;
-    return [frame.left - this.horizontalScroll * scale, frame.bottom + frame.height + this.verticalScroll * scale];
-  }
-}
-
-export class Slider extends Frame {
-  protected override objectTypes(): ObjectTypes {
-    return SLIDER_TYPES;
-  }
-}
-
-export class StatusBar extends Frame {
-  protected override objectTypes(): ObjectTypes {
-    return STATUS_BAR_TYPES;
   }
 }

@@ -98,31 +98,13 @@ describe("widget objects", () => {
     ]);
   });
 
-  it("reports each unknown template once, where it was requested, and creates the frame without it", async () => {
-    const session = await run(
-      "local a = CreateFrame('Frame', 'A', UIParent, 'BackdropTemplate')",
-      "local b = CreateFrame('Button', 'B', UIParent, 'BackdropTemplate, UIPanelButtonTemplate')",
-      "print(a:GetObjectType(), b:GetObjectType())",
-    );
-    expect(session.printed).toEqual(["Frame Button"]);
-    expect(session.result().errors).toEqual([
-      {
-        message: 'MyAddon/Core.lua:1: CreateFrame(): template "BackdropTemplate" is not available (templates are not implemented yet)',
-        file: "MyAddon/Core.lua",
-        line: 1,
-        call: "CreateFrame",
-        stack: expect.stringMatching(/^\s*MyAddon\/Core\.lua:1: in main chunk/),
-        phase: "load",
-      },
-      {
-        message: 'MyAddon/Core.lua:2: CreateFrame(): template "UIPanelButtonTemplate" is not available (templates are not implemented yet)',
-        file: "MyAddon/Core.lua",
-        line: 2,
-        call: "CreateFrame",
-        stack: expect.stringMatching(/^\s*MyAddon\/Core\.lua:2: in main chunk/),
-        phase: "load",
-      },
+  it("records an unknown template at the calling line and still creates the frame", async () => {
+    const session = await run("local a = CreateFrame('Frame', 'A', UIParent, 'BackdropTemplate')", "print('reached', a:GetName())");
+    expect(session.printed).toEqual(["reached A"]);
+    expect(session.result().errors).toMatchObject([
+      { message: 'MyAddon/Core.lua:1: CreateFrame(): Couldn\'t find inherited node "BackdropTemplate"', file: "MyAddon/Core.lua", line: 1, call: "CreateFrame", phase: "load" },
     ]);
+    expect(named(session.result().snapshot.nodes, "A")).toBeDefined();
   });
 });
 

@@ -6,3 +6,6 @@
 export class WidgetError extends Error {
   override readonly name = "WidgetError";
 }
+
+/** Raised by `CreateFrame` for a frame type the frame model does not have. */
+export class UnknownFrameTypeError extends WidgetError {}
