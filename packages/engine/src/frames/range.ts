@@ -94,6 +94,7 @@ export abstract class ValueFrame extends Frame {
  */
 export class Slider extends ValueFrame {
   protected override mouseEnabled = true;
+  protected override mouseMotionEnabled = true;
   private step = 0;
   private stepsPerPage = 0;
   private obeyStepOnDrag = false;
@@ -166,11 +167,12 @@ export class Slider extends ValueFrame {
   }
 }
 
-/** A bar filled to the fraction of its range the value reaches, from the left or bottom unless the fill style says otherwise. */
+/** A bar filled to the fraction of its range the value reaches, from the left or bottom unless the fill style or reverse fill says otherwise. */
 export class StatusBar extends ValueFrame {
   protected override max = 1;
   protected override orientation: Orientation = "HORIZONTAL";
   private fillStyle: (typeof FILL_STYLES)[number] = "STANDARD";
+  private reverseFill = false;
   private bar: PlacedTexture | null = null;
   private color: Color = { r: 1, g: 1, b: 1, a: 1 };
 
@@ -185,8 +187,8 @@ export class StatusBar extends ValueFrame {
     const extent = horizontal ? frame.width : frame.height;
     const length = extent * this.fraction();
     let offset = 0;
-    if (this.fillStyle === "REVERSE") offset = extent - length;
-    else if (this.fillStyle === "CENTER") offset = (extent - length) / 2;
+    if (this.fillStyle === "CENTER") offset = (extent - length) / 2;
+    else if (this.fillStyle === "REVERSE" || this.reverseFill) offset = extent - length;
     return horizontal
       ? { left: frame.left + offset, bottom: frame.bottom, width: length, height: frame.height }
       : { left: frame.left, bottom: frame.bottom + offset, width: frame.width, height: length };
@@ -221,5 +223,15 @@ export class StatusBar extends ValueFrame {
 
   GetFillStyle(): string {
     return this.fillStyle;
+  }
+
+  /** A reversed bar fills from the right, or from the top when vertical. */
+  SetReverseFill(reverse: unknown): void {
+    this.reverseFill = luaTruthy(reverse);
+    this.system.invalidate();
+  }
+
+  GetReverseFill(): boolean {
+    return this.reverseFill;
   }
 }

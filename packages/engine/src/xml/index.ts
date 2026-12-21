@@ -1,6 +1,10 @@
 export type {
   AnchorDefinition,
+  AnimationDefinition,
   AnimationGroupDefinition,
+  AnimationGroupValues,
+  AnimationOrigin,
+  AnimationValues,
   ColorDefinition,
   Dimension,
   FontDefinition,

@@ -180,7 +180,7 @@ export class InputController {
     const target = this.hovered;
     if (target === null) return;
     this.presses.set(button, { frame: target, origin: { x, y }, dragging: false });
-    this.run(target, "OnMouseDown", [button]);
+    if (!(target instanceof Button) || target.registersMouse(button, true)) this.run(target, "OnMouseDown", [button]);
     if (target instanceof Button && target.IsEnabled()) {
       if (target.registersClick(button, true) || target.registersClick(button, false)) target.setPressed(true);
       if (target.registersClick(button, true)) target.Click(button, true);
@@ -204,7 +204,7 @@ export class InputController {
     this.presses.delete(button);
     const { frame } = press;
     if (button === "LeftButton") this.dragged = null;
-    this.run(frame, "OnMouseUp", [button]);
+    if (!(frame instanceof Button) || frame.registersMouse(button, false)) this.run(frame, "OnMouseUp", [button]);
     if (press.dragging) this.run(frame, "OnDragStop", []);
     if (!(frame instanceof Button)) return;
     frame.setPressed(false);

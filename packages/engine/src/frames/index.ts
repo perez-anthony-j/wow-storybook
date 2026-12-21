@@ -1,4 +1,5 @@
 export type { ColorResult } from "./args.ts";
+export { Animation, AnimationGroup } from "./animation.ts";
 export { UnknownFrameTypeError, WidgetError } from "./errors.ts";
 export { Font } from "./fontobject.ts";
 export { GameTooltip } from "./tooltip.ts";

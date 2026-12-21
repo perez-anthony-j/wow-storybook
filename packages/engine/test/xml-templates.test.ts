@@ -117,7 +117,11 @@ describe("TemplateRegistry resolution", () => {
     const { definition, problems } = resolve("UsesFancy");
     expect(problems).toEqual([]);
     expect(definition).toMatchObject({ type: "Button", name: "UsesFancy", intrinsic: false, size: { x: 5, y: 5 }, mixins: ["FancyMixin"] });
-    expect(actions(definition.scripts)).toEqual([["OnLoad", ["method:FancyOnLoad", "method:OnLoad"]]]);
+    expect(actions(definition.scripts)).toEqual([
+      ["OnLoad", ["method:FancyOnLoad"]],
+      ["OnLoad", ["method:OnLoad"]],
+    ]);
+    expect(definition.scripts.map((script) => script.intrinsicOrder)).toEqual(["precall", null]);
   });
 
   it("takes a font string's inherited names that are not templates as its font object", () => {

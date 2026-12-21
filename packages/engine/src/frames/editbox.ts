@@ -19,6 +19,7 @@ const ARROW_KEYS = new Set(["LEFT", "RIGHT", "UP", "DOWN"]);
  */
 export class EditBox extends Frame {
   protected override mouseEnabled = true;
+  protected override mouseMotionEnabled = true;
   private text = "";
   private cursor = 0;
   private selection: readonly [start: number, end: number] | null = null;
@@ -26,6 +27,9 @@ export class EditBox extends Frame {
   private numeric = false;
   private multiLine = false;
   private autoFocus = true;
+  private historyLines = 0;
+  private password = false;
+  private indentedWordWrap = false;
   private insets: readonly [left: number, right: number, top: number, bottom: number] = [0, 0, 0, 0];
   private readonly style = new FontProperties("LEFT");
 
@@ -156,6 +160,36 @@ export class EditBox extends Frame {
     return this.text.trim() === "" || Number.isNaN(number) ? 0 : number;
   }
 
+  SetNumber(number: unknown): void {
+    this.SetText(checkNumber(number, `Usage: ${this.label()}:SetNumber(number)`));
+  }
+
+  SetHistoryLines(lines: unknown): void {
+    this.historyLines = Math.max(0, Math.trunc(checkNumber(lines, `Usage: ${this.label()}:SetHistoryLines(numHistoryLines)`)));
+  }
+
+  GetHistoryLines(): number {
+    return this.historyLines;
+  }
+
+  /** A password box shows one `*` for each character of its text. */
+  SetPassword(password: unknown): void {
+    this.password = luaTruthy(password);
+    this.system.invalidate();
+  }
+
+  IsPassword(): boolean {
+    return this.password;
+  }
+
+  SetIndentedWordWrap(indented: unknown): void {
+    this.indentedWordWrap = luaTruthy(indented);
+  }
+
+  GetIndentedWordWrap(): boolean {
+    return this.indentedWordWrap;
+  }
+
   SetMultiLine(multiLine: unknown): void {
     this.multiLine = luaTruthy(multiLine);
   }
@@ -255,10 +289,11 @@ export class EditBox extends Frame {
     const rect = this.screenRect();
     const [left, right] = this.insets;
     const font = this.style.font();
+    const shown = this.password ? "*".repeat(this.length()) : this.text;
     const layout =
       font === null
         ? null
-        : layoutText(this.system.measurer, this.text, font, {
+        : layoutText(this.system.measurer, shown, font, {
             maxWidth: this.multiLine && rect !== null ? rect.width / scale - left - right : null,
             wordWrap: this.multiLine,
             maxLines: 0,
@@ -266,7 +301,7 @@ export class EditBox extends Frame {
           });
     return {
       ...super.snapshotNode(),
-      text: this.text,
+      text: shown,
       textColor: { ...this.style.color() },
       font: font?.path ?? null,
       fontHeight: font?.height ?? null,

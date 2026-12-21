@@ -1,5 +1,5 @@
 import type { DrawLayer } from "@wow-storybook/contracts";
-import { checkEnum, luaTruthy, optionalString } from "./args.ts";
+import { checkEnum, checkNumber, luaTruthy, optionalString } from "./args.ts";
 import { WidgetError } from "./errors.ts";
 import { FRAME_TYPES, Frame } from "./frame.ts";
 import type { Font } from "./fontobject.ts";
@@ -28,6 +28,7 @@ type FontSlot = "normal" | "highlight" | "disabled";
  */
 export class Button extends Frame {
   protected override mouseEnabled = true;
+  protected override mouseMotionEnabled = true;
   protected enabled = true;
   private fontString: FontString | null = null;
   private readonly textures: Record<TextureSlot, Texture | null> = { normal: null, pushed: null, highlight: null, disabled: null };
@@ -37,7 +38,9 @@ export class Button extends Frame {
   private highlightLocked = false;
   private hovered = false;
   private motionScriptsWhileDisabled = false;
+  private pushedTextOffset: readonly [x: number, y: number] = [0, 0];
   private clicks: ReadonlySet<string> = new Set(["leftbuttonup"]);
+  private mouseTransitions: ReadonlySet<string> | null = null;
 
   protected override objectTypes(): ObjectTypes {
     return BUTTON_TYPES;
@@ -66,6 +69,25 @@ export class Button extends Frame {
     return this.fontString;
   }
 
+  GetTextWidth(): number {
+    return this.fontString?.GetStringWidth() ?? 0;
+  }
+
+  GetTextHeight(): number {
+    return this.fontString?.GetStringHeight() ?? 0;
+  }
+
+  /** How far the text moves while the button is pushed. */
+  SetPushedTextOffset(x: unknown, y: unknown): void {
+    const usage = `Usage: ${this.label()}:SetPushedTextOffset(x, y)`;
+    this.pushedTextOffset = [checkNumber(x, usage), checkNumber(y, usage)];
+    this.refreshVisuals();
+  }
+
+  GetPushedTextOffset(): [x: number, y: number] {
+    return [...this.pushedTextOffset];
+  }
+
   SetFontString(fontString: unknown): void {
     if (!(fontString instanceof FontString)) throw new WidgetError(`Usage: ${this.label()}:SetFontString(fontString)`);
     if (fontString.GetParent() !== this) fontString.SetParent(this);
@@ -87,9 +109,65 @@ export class Button extends Frame {
     return texture;
   }
 
+  private slotLayer(slot: TextureSlot): DrawLayer {
+    return slot === "highlight" ? "HIGHLIGHT" : "ARTWORK";
+  }
+
   private setSlotTexture(slot: TextureSlot, value: unknown): void {
-    this.textures[slot] = this.adoptTexture(this.textures[slot], value, slot === "highlight" ? "HIGHLIGHT" : "ARTWORK");
+    this.textures[slot] = this.adoptTexture(this.textures[slot], value, this.slotLayer(slot));
     this.refreshVisuals();
+  }
+
+  /** Shows the atlas as the texture of a button state, creating the texture stretched over the button when there is none. */
+  private setSlotAtlas(slot: TextureSlot, method: string, atlas: unknown, useAtlasSize: unknown): void {
+    if (typeof atlas !== "string") throw new WidgetError(`Usage: ${this.label()}:${method}(atlas [, useAtlasSize])`);
+    let texture = this.textures[slot];
+    if (texture === null) {
+      texture = this.CreateTexture(undefined, this.slotLayer(slot));
+      texture.SetAllPoints();
+      this.textures[slot] = texture;
+    }
+    texture.SetAtlas(atlas, useAtlasSize);
+    this.refreshVisuals();
+  }
+
+  /** Hides the texture of a button state and forgets it. */
+  private clearSlot(slot: TextureSlot): void {
+    this.textures[slot]?.Hide();
+    this.textures[slot] = null;
+    this.refreshVisuals();
+  }
+
+  SetNormalAtlas(atlas: unknown, useAtlasSize?: unknown): void {
+    this.setSlotAtlas("normal", "SetNormalAtlas", atlas, useAtlasSize);
+  }
+
+  SetPushedAtlas(atlas: unknown, useAtlasSize?: unknown): void {
+    this.setSlotAtlas("pushed", "SetPushedAtlas", atlas, useAtlasSize);
+  }
+
+  SetHighlightAtlas(atlas: unknown, useAtlasSize?: unknown): void {
+    this.setSlotAtlas("highlight", "SetHighlightAtlas", atlas, useAtlasSize);
+  }
+
+  SetDisabledAtlas(atlas: unknown, useAtlasSize?: unknown): void {
+    this.setSlotAtlas("disabled", "SetDisabledAtlas", atlas, useAtlasSize);
+  }
+
+  ClearNormalTexture(): void {
+    this.clearSlot("normal");
+  }
+
+  ClearPushedTexture(): void {
+    this.clearSlot("pushed");
+  }
+
+  ClearHighlightTexture(): void {
+    this.clearSlot("highlight");
+  }
+
+  ClearDisabledTexture(): void {
+    this.clearSlot("disabled");
   }
 
   SetNormalTexture(value: unknown): void {
@@ -168,6 +246,8 @@ export class Button extends Frame {
     else if (this.state === "PUSHED") current = pushed ?? normal;
     for (const texture of [normal, pushed, disabled]) texture?.SetShown(texture === current);
     highlight?.SetShown((this.hovered && this.enabled) || this.highlightLocked);
+    const [x, y] = this.enabled && this.state === "PUSHED" ? this.pushedTextOffset : [0, 0];
+    this.fontString?.setNudge(x, y);
     this.refreshFont();
   }
 
@@ -217,6 +297,24 @@ export class Button extends Frame {
         return name;
       }),
     );
+  }
+
+  /** The mouse transitions that run `OnMouseDown` and `OnMouseUp`, named like click types; every transition does until this is called. */
+  RegisterForMouse(...registrations: unknown[]): void {
+    const usage = `Usage: ${this.label()}:RegisterForMouse([type1 [, type2...]])`;
+    this.mouseTransitions = new Set(
+      registrations.map((registration) => {
+        const name = typeof registration === "string" ? registration.toLowerCase() : "";
+        if (!CLICK_REGISTRATION.test(name)) throw new WidgetError(usage);
+        return name;
+      }),
+    );
+  }
+
+  registersMouse(button: string, down: boolean): boolean {
+    if (this.mouseTransitions === null) return true;
+    const direction = down ? "down" : "up";
+    return this.mouseTransitions.has(`any${direction}`) || this.mouseTransitions.has(`${button.toLowerCase()}${direction}`);
   }
 
   registersClick(button: string, down: boolean): boolean {

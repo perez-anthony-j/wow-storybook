@@ -1,6 +1,10 @@
 import type {
   AnchorDefinition,
+  AnimationDefinition,
   AnimationGroupDefinition,
+  AnimationGroupValues,
+  AnimationOrigin,
+  AnimationValues,
   ColorDefinition,
   Dimension,
   FontDefinition,
@@ -156,6 +160,58 @@ const FONT_READERS: PropertyReaders<FontValues> = {
   fixedSize: flag,
   filter: flag,
 };
+
+const ANIMATION_GROUP_READERS: PropertyReaders<AnimationGroupValues> = {
+  parentKey: text,
+  parentArray: text,
+  looping: text,
+  setToFinalAlpha: flag,
+};
+
+const ANIMATION_READERS: PropertyReaders<AnimationValues> = {
+  parentKey: text,
+  childKey: text,
+  target: text,
+  targetKey: text,
+  duration: number,
+  order: number,
+  startDelay: number,
+  endDelay: number,
+  smoothing: text,
+  fromAlpha: number,
+  toAlpha: number,
+  offsetX: number,
+  offsetY: number,
+  offsetU: number,
+  offsetV: number,
+  scaleX: number,
+  scaleY: number,
+  fromScaleX: number,
+  fromScaleY: number,
+  toScaleX: number,
+  toScaleY: number,
+  degrees: number,
+  radians: number,
+  flipBookRows: number,
+  flipBookColumns: number,
+  flipBookFrames: number,
+  flipBookFrameWidth: number,
+  flipBookFrameHeight: number,
+};
+
+const ANIMATION_TYPES = new Set([
+  "Animation",
+  "Alpha",
+  "Translation",
+  "LineTranslation",
+  "Scale",
+  "LineScale",
+  "Rotation",
+  "TextureCoordTranslation",
+  "FlipBook",
+  "VertexColor",
+  "Path",
+]);
 
 const OBJECT_ATTRIBUTES = ["name", "virtual", "inherits", "mixin", "secureMixin"];
 const FRAME_ATTRIBUTES = [...OBJECT_ATTRIBUTES, "intrinsic"];
@@ -352,7 +408,7 @@ class Reader {
     const anchors: AnchorDefinition[] = [];
     const keyValues: KeyValueDefinition[] = [];
     const scripts: ScriptDefinition[] = [];
-    const animations: XmlElement[] = [];
+    const animations: AnimationGroupDefinition[] = [];
     const extraChildren: XmlElement[] = [];
     for (const child of elementChildren(element)) {
       switch (child.name) {
@@ -370,7 +426,10 @@ class Reader {
           break;
         case "Animations":
           this.checkAttributes(child, []);
-          animations.push(...elementChildren(child));
+          for (const group of elementChildren(child)) {
+            if (group.name === "AnimationGroup") animations.push(this.animationGroup(group));
+            else this.unrecognisedElement(group);
+          }
           break;
         default:
           if (!readChild(child)) {
@@ -575,7 +634,7 @@ class Reader {
   private scripts(element: XmlElement): ScriptDefinition[] {
     this.checkAttributes(element, []);
     return elementChildren(element).map((handler) => {
-      this.checkAttributes(handler, ["function", "method", "inherit"]);
+      this.checkAttributes(handler, ["function", "method", "inherit", "intrinsicOrder"]);
       for (const child of elementChildren(handler)) this.unrecognisedElement(child);
       const at = this.at(handler);
       const inheritValue = handler.attributes.get("inherit")?.toLowerCase();
@@ -583,6 +642,11 @@ class Reader {
         this.problem(handler, `Invalid value "${inheritValue}" for attribute inherit of <${handler.name}>`);
       }
       const inherit = inheritValue === "prepend" || inheritValue === "append" ? inheritValue : null;
+      const orderValue = handler.attributes.get("intrinsicOrder")?.toLowerCase();
+      if (orderValue !== undefined && orderValue !== "precall" && orderValue !== "postcall" && orderValue !== "none") {
+        this.problem(handler, `Invalid value "${orderValue}" for attribute intrinsicOrder of <${handler.name}>`);
+      }
+      const intrinsicOrder = orderValue === "precall" || orderValue === "postcall" || orderValue === "none" ? orderValue : null;
       const functionName = handler.attributes.get("function");
       const method = handler.attributes.get("method");
       const body = this.body(handler);
@@ -594,7 +658,7 @@ class Reader {
             : body !== null
               ? [{ kind: "body", source: body.source, at: body.at }]
               : [];
-      return { handler: handler.name, inherit, actions, at };
+      return { handler: handler.name, inherit, intrinsicOrder, actions, at };
     });
   }
 
@@ -752,14 +816,61 @@ class Reader {
   }
 
   private animationGroup(element: XmlElement): AnimationGroupDefinition {
+    this.checkAttributes(element, ["name", "virtual", "inherits", "mixin", ...Object.keys(ANIMATION_GROUP_READERS)]);
+    const keyValues: KeyValueDefinition[] = [];
+    const scripts: ScriptDefinition[] = [];
+    const animations: AnimationDefinition[] = [];
+    for (const child of elementChildren(element)) {
+      if (child.name === "KeyValues") keyValues.push(...this.keyValues(child));
+      else if (child.name === "Scripts") scripts.push(...this.scripts(child));
+      else if (ANIMATION_TYPES.has(child.name)) animations.push(this.animation(child));
+      else this.unrecognisedElement(child);
+    }
     return {
       kind: "animationGroup",
       at: this.at(element),
       name: element.attributes.get("name") ?? null,
       virtual: this.flag(element, "virtual"),
       inherits: list(element.attributes.get("inherits")),
-      element,
+      mixins: list(element.attributes.get("mixin")),
+      properties: this.properties(element, ANIMATION_GROUP_READERS),
+      keyValues,
+      scripts,
+      animations,
     };
+  }
+
+  private animation(element: XmlElement): AnimationDefinition {
+    this.checkAttributes(element, ["name", ...Object.keys(ANIMATION_READERS)]);
+    const keyValues: KeyValueDefinition[] = [];
+    const scripts: ScriptDefinition[] = [];
+    let origin: AnimationOrigin | null = null;
+    for (const child of elementChildren(element)) {
+      if (child.name === "KeyValues") keyValues.push(...this.keyValues(child));
+      else if (child.name === "Scripts") scripts.push(...this.scripts(child));
+      else if (child.name === "Origin") origin = this.origin(child);
+      else this.unrecognisedElement(child);
+    }
+    return {
+      kind: "animation",
+      type: element.name,
+      at: this.at(element),
+      name: element.attributes.get("name") ?? null,
+      properties: this.properties(element, ANIMATION_READERS),
+      origin,
+      keyValues,
+      scripts,
+    };
+  }
+
+  private origin(element: XmlElement): AnimationOrigin {
+    this.checkAttributes(element, ["point"]);
+    let offset: Dimension = { x: null, y: null };
+    for (const child of elementChildren(element)) {
+      if (child.name === "Offset") offset = this.dimension(child);
+      else this.unrecognisedElement(child);
+    }
+    return { point: element.attributes.get("point") ?? "CENTER", x: offset.x ?? 0, y: offset.y ?? 0 };
   }
 
   private properties<V>(element: XmlElement, readers: PropertyReaders<V>): Partial<V> {

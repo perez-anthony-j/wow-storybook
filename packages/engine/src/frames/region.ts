@@ -6,13 +6,14 @@ import {
   type DrawLayer,
   type FrameNode,
 } from "@wow-storybook/contracts";
-import { checkColor, checkEnum, checkNumber, colorResult, luaTruthy, optionalNumber, type ColorResult } from "./args.ts";
+import { checkColor, checkEnum, checkNumber, colorResult, luaTruthy, optionalNumber, optionalString, type ColorResult } from "./args.ts";
+import { AnimationGroup } from "./animation.ts";
 import { WidgetError } from "./errors.ts";
 import { FontProperties } from "./font.ts";
 import type { Font } from "./fontobject.ts";
 import type { Frame } from "./frame.ts";
 import type { FrameSystem, TextureSize } from "./system.ts";
-import { layoutText, type TextLayout } from "./text.ts";
+import { layoutText, type FontSpec, type TextLayout } from "./text.ts";
 
 /** One stored `SetPoint`. `relativeTo` null means the screen. */
 export interface Anchor {
@@ -125,6 +126,10 @@ export abstract class Region {
   private scale = 1;
   private shown = true;
   private alpha = 1;
+  private ignoreParentScale = false;
+  private ignoreParentAlpha = false;
+  private nudge: readonly [x: number, y: number] = [0, 0];
+  private readonly animationGroups: AnimationGroup[] = [];
   private cacheVersion = -1;
   private cachedRect: ScreenRect | null = null;
 
@@ -166,6 +171,26 @@ export abstract class Region {
 
   IsForbidden(): boolean {
     return false;
+  }
+
+  /** Templates are not applied. */
+  CreateAnimationGroup(name?: unknown): AnimationGroup {
+    const group = new AnimationGroup(this, optionalString(name, `Usage: ${this.label()}:CreateAnimationGroup([name, inherits])`));
+    this.animationGroups.push(group);
+    return group;
+  }
+
+  GetAnimationGroups(): AnimationGroup[] {
+    return [...this.animationGroups];
+  }
+
+  StopAnimating(): void {
+    for (const group of this.animationGroups) group.Stop();
+  }
+
+  /** Always `false, false`: nothing in a preview is protected. */
+  IsProtected(): [isProtected: boolean, explicitlyProtected: boolean] {
+    return [false, false];
   }
 
   private checkPoint(value: unknown, method: string): AnchorPoint {
@@ -268,6 +293,38 @@ export abstract class Region {
     return this.anchors.length;
   }
 
+  GetPointByName(point: unknown): PointResult | null {
+    const name = this.checkPoint(point, "GetPointByName");
+    const index = this.anchors.findIndex((anchor) => anchor.point === name);
+    return index === -1 ? null : this.GetPoint(index + 1);
+  }
+
+  private moveAnchors(move: (anchor: Anchor) => readonly [x: number, y: number]): void {
+    this.anchors = this.anchors.map((anchor) => {
+      const [x, y] = move(anchor);
+      return { ...anchor, x, y };
+    });
+    this.system.invalidate();
+  }
+
+  /** Adds `x`, `y` to the offset of every point. */
+  AdjustPointsOffset(x: unknown, y: unknown): void {
+    const usage = `Usage: ${this.label()}:AdjustPointsOffset(x, y)`;
+    const [dx, dy] = [checkNumber(x, usage), checkNumber(y, usage)];
+    this.moveAnchors((anchor) => [anchor.x + dx, anchor.y + dy]);
+  }
+
+  /** Gives every point the offset `x`, `y`. */
+  SetPointsOffset(x: unknown, y: unknown): void {
+    const usage = `Usage: ${this.label()}:SetPointsOffset(x, y)`;
+    const offset = [checkNumber(x, usage), checkNumber(y, usage)] as const;
+    this.moveAnchors(() => offset);
+  }
+
+  ClearPointsOffset(): void {
+    this.moveAnchors(() => [0, 0]);
+  }
+
   /** 1-based, in the order the points were first set. */
   GetPoint(index = 1): PointResult | null {
     const anchor = this.anchors[index - 1];
@@ -360,7 +417,16 @@ export abstract class Region {
   }
 
   GetEffectiveScale(): number {
-    return this.scale * (this.parentFrame?.GetEffectiveScale() ?? 1);
+    return this.scale * (this.ignoreParentScale ? 1 : (this.parentFrame?.GetEffectiveScale() ?? 1));
+  }
+
+  SetIgnoreParentScale(ignore: unknown): void {
+    this.ignoreParentScale = luaTruthy(ignore);
+    this.system.invalidate();
+  }
+
+  IsIgnoringParentScale(): boolean {
+    return this.ignoreParentScale;
   }
 
   Show(): void {
@@ -393,7 +459,51 @@ export abstract class Region {
   }
 
   GetEffectiveAlpha(): number {
-    return this.alpha * (this.parentFrame?.GetEffectiveAlpha() ?? 1);
+    return this.alpha * (this.ignoreParentAlpha ? 1 : (this.parentFrame?.GetEffectiveAlpha() ?? 1));
+  }
+
+  SetIgnoreParentAlpha(ignore: unknown): void {
+    this.ignoreParentAlpha = luaTruthy(ignore);
+  }
+
+  IsIgnoringParentAlpha(): boolean {
+    return this.ignoreParentAlpha;
+  }
+
+  IsRectValid(): boolean {
+    return this.screenRect() !== null;
+  }
+
+  /** The rectangle in screen units, after every scale. */
+  GetScaledRect(): RectResult | null {
+    const rect = this.screenRect();
+    return rect === null ? null : [rect.left, rect.bottom, rect.width, rect.height];
+  }
+
+  /**
+   * Whether the pointer is inside the rectangle, its top, bottom, left and
+   * right edges first moved up or right by the offsets given, in UI units.
+   */
+  IsMouseOver(top?: unknown, bottom?: unknown, left?: unknown, right?: unknown): boolean {
+    const usage = `Usage: ${this.label()}:IsMouseOver([offsetTop, offsetBottom, offsetLeft, offsetRight])`;
+    const rect = this.screenRect();
+    if (rect === null) return false;
+    const scale = this.GetEffectiveScale();
+    const offset = (value: unknown) => optionalNumber(value, 0, usage) * scale;
+    const { x, y } = this.system.input.cursor();
+    return (
+      x >= rect.left + offset(left) &&
+      x <= rect.left + rect.width + offset(right) &&
+      y >= rect.bottom + offset(bottom) &&
+      y <= rect.bottom + rect.height + offset(top)
+    );
+  }
+
+  /** Moves the solved rectangle by `x`, `y` UI units, as a pushed button does with its text. */
+  setNudge(x: number, y: number): void {
+    if (this.nudge[0] === x && this.nudge[1] === y) return;
+    this.nudge = [x, y];
+    this.system.invalidate();
   }
 
   /** The solved rectangle in screen units, or null when it does not resolve. */
@@ -438,7 +548,8 @@ export abstract class Region {
     const [yLo, yHi] = [edgeEntry(ys, y, below), edgeEntry(ys, y, above)];
     const horizontal = solveAxis(xLo, xHi, () => this.intrinsicWidth() * scale);
     const vertical = solveAxis(yLo, yHi, () => this.intrinsicHeight(horizontal.size / scale) * scale);
-    return { left: horizontal.start, bottom: vertical.start, width: horizontal.size, height: vertical.size };
+    const [nudgeX, nudgeY] = this.nudge;
+    return { left: horizontal.start + nudgeX * scale, bottom: vertical.start + nudgeY * scale, width: horizontal.size, height: vertical.size };
   }
 
   /** This object as a snapshot node. */
@@ -542,6 +653,10 @@ export abstract class LayeredRegion extends Region {
 type TexCoords = [number, number, number, number, number, number, number, number];
 
 const BLEND_MODES = ["DISABLE", "BLEND", "ALPHAKEY", "ADD", "MOD"] as const;
+const WRAP_MODES = ["CLAMP", "REPEAT", "MIRROR", "CLAMPTOBLACK", "CLAMPTOBLACKADDITIVE", "CLAMPTOWHITE"] as const;
+const FILTER_MODES = ["LINEAR", "TRILINEAR", "NEAREST"] as const;
+
+type WrapMode = (typeof WRAP_MODES)[number];
 
 export abstract class TextureBase extends LayeredRegion {
   private file: string | number | null = null;
@@ -551,16 +666,26 @@ export abstract class TextureBase extends LayeredRegion {
   private blendMode: (typeof BLEND_MODES)[number] = "BLEND";
   private desaturation = 0;
   private rotation = 0;
+  private wrapModes: readonly [horizontal: WrapMode, vertical: WrapMode] = ["CLAMP", "CLAMP"];
+  private filterMode: (typeof FILTER_MODES)[number] = "LINEAR";
+  private horizTile = false;
+  private vertTile = false;
+  private snapToPixelGrid = true;
+  private texelSnappingBias = 0;
   private readonly masks = new Set<MaskTexture>();
 
-  SetTexture(file: unknown): void {
-    if (file !== undefined && file !== null && typeof file !== "string" && typeof file !== "number") {
-      throw new WidgetError(`Usage: ${this.label()}:SetTexture(file)`);
-    }
+  /** The wrap modes and filter mode are checked and kept; nothing reads them back. */
+  SetTexture(file: unknown, horizWrap?: unknown, vertWrap?: unknown, filterMode?: unknown): boolean {
+    const usage = `Usage: ${this.label()}:SetTexture(file [, horizWrap, vertWrap, filterMode])`;
+    if (file !== undefined && file !== null && typeof file !== "string" && typeof file !== "number") throw new WidgetError(usage);
+    const wrap = (mode: unknown): WrapMode => (mode === undefined || mode === null ? "CLAMP" : checkEnum(mode, WRAP_MODES, usage));
+    this.wrapModes = [wrap(horizWrap), wrap(vertWrap)];
+    this.filterMode = filterMode === undefined || filterMode === null ? "LINEAR" : checkEnum(filterMode, FILTER_MODES, usage);
     this.file = file ?? null;
     this.atlas = null;
     this.color = null;
     this.system.invalidate();
+    return true;
   }
 
   GetTexture(): string | number | null {
@@ -659,6 +784,38 @@ export abstract class TextureBase extends LayeredRegion {
 
   GetRotation(): number {
     return this.rotation;
+  }
+
+  SetHorizTile(tile: unknown): void {
+    this.horizTile = luaTruthy(tile);
+  }
+
+  GetHorizTile(): boolean {
+    return this.horizTile;
+  }
+
+  SetVertTile(tile: unknown): void {
+    this.vertTile = luaTruthy(tile);
+  }
+
+  GetVertTile(): boolean {
+    return this.vertTile;
+  }
+
+  SetSnapToPixelGrid(snap: unknown): void {
+    this.snapToPixelGrid = luaTruthy(snap);
+  }
+
+  IsSnappingToPixelGrid(): boolean {
+    return this.snapToPixelGrid;
+  }
+
+  SetTexelSnappingBias(bias: unknown): void {
+    this.texelSnappingBias = checkNumber(bias, `Usage: ${this.label()}:SetTexelSnappingBias(bias)`);
+  }
+
+  GetTexelSnappingBias(): number {
+    return this.texelSnappingBias;
   }
 
   private fileSize(): TextureSize | null {
@@ -814,7 +971,9 @@ export class FontString extends LayeredRegion {
   private text = "";
   private wordWrap = true;
   private nonSpaceWrap = false;
+  private indentedWordWrap = false;
   private maxLines = 0;
+  private textScale = 1;
 
   protected objectTypes(): ObjectTypes {
     return FONT_STRING_TYPES;
@@ -829,6 +988,35 @@ export class FontString extends LayeredRegion {
   GetFont(): [path: string, height: number, flags: string] | null {
     const font = this.style.font();
     return font === null ? null : [font.path, font.height, font.flags];
+  }
+
+  SetFontHeight(height: unknown): void {
+    this.style.setFontHeight(this.label(), "SetFontHeight", height);
+    this.system.invalidate();
+  }
+
+  SetTextHeight(height: unknown): void {
+    this.style.setFontHeight(this.label(), "SetTextHeight", height);
+    this.system.invalidate();
+  }
+
+  GetFontHeight(): number | null {
+    return this.style.font()?.height ?? null;
+  }
+
+  /** The height of one line: the font height. */
+  GetLineHeight(): number {
+    return this.style.font()?.height ?? 0;
+  }
+
+  /** Text is laid out and measured at its font height times this scale. */
+  SetTextScale(scale: unknown): void {
+    this.textScale = checkNumber(scale, `Usage: ${this.label()}:SetTextScale(scale)`);
+    this.system.invalidate();
+  }
+
+  GetTextScale(): number {
+    return this.textScale;
   }
 
   /** Follows `font`, a font object or its global name, for whatever this string does not set itself. */
@@ -851,6 +1039,32 @@ export class FontString extends LayeredRegion {
 
   GetText(): string {
     return this.text;
+  }
+
+  ClearText(): void {
+    this.text = "";
+    this.system.invalidate();
+  }
+
+  /** Sets the text, then the height to that of the text laid out at the current width. */
+  SetTextToFit(text: unknown): void {
+    this.SetText(text);
+    this.explicitHeight = 0;
+    this.system.invalidate();
+    this.SetHeight(this.GetStringHeight());
+  }
+
+  /** True when the text is cut short: lines past the line limit, an unwrapped line wider than the string, or more text than its height holds. */
+  IsTruncated(): boolean {
+    const font = this.layoutFont();
+    if (font === null || this.text === "") return false;
+    const bound = this.boundWidth();
+    const options = { maxWidth: bound, wordWrap: this.wordWrap, maxLines: 0, spacing: this.style.spacing() };
+    const full = layoutText(this.system.measurer, this.text, font, options);
+    if (this.maxLines > 0 && full.lineWidths.length > this.maxLines) return true;
+    if (bound !== null && !this.wordWrap && layoutText(this.system.measurer, this.text, font, { ...options, maxWidth: null }).width > bound) return true;
+    const rect = this.screenRect();
+    return rect !== null && full.height > rect.height / this.GetEffectiveScale() + 0.001;
   }
 
   SetTextColor(...args: unknown[]): void {
@@ -912,6 +1126,14 @@ export class FontString extends LayeredRegion {
     return this.nonSpaceWrap;
   }
 
+  SetIndentedWordWrap(indented: unknown): void {
+    this.indentedWordWrap = luaTruthy(indented);
+  }
+
+  GetIndentedWordWrap(): boolean {
+    return this.indentedWordWrap;
+  }
+
   SetMaxLines(maxLines: unknown): void {
     this.maxLines = Math.max(0, Math.trunc(checkNumber(maxLines, `Usage: ${this.label()}:SetMaxLines(maxLines)`)));
     this.system.invalidate();
@@ -930,8 +1152,13 @@ export class FontString extends LayeredRegion {
     return this.style.spacing();
   }
 
-  private layout(maxWidth: number | null): TextLayout {
+  private layoutFont(): FontSpec | null {
     const font = this.style.font();
+    return font === null || this.textScale === 1 ? font : { ...font, height: font.height * this.textScale };
+  }
+
+  private layout(maxWidth: number | null): TextLayout {
+    const font = this.layoutFont();
     if (font === null) return { lineWidths: [], width: 0, height: 0 };
     return layoutText(this.system.measurer, this.text, font, {
       maxWidth,
