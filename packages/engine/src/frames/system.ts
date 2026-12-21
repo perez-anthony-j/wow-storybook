@@ -1,8 +1,13 @@
 import { DEFAULT_SCREEN, type FrameNode, type FrameSnapshot } from "@wow-storybook/contracts";
 import { optionalString } from "./args.ts";
 import { WidgetError } from "./errors.ts";
-import { Button, CheckButton, EditBox, Frame, ScrollFrame, Slider, StatusBar } from "./frame.ts";
+import { Button, CheckButton } from "./button.ts";
+import { EditBox } from "./editbox.ts";
+import { Frame } from "./frame.ts";
+import { InputController } from "./input.ts";
+import { Slider, StatusBar } from "./range.ts";
 import { Region, type ScreenRect } from "./region.ts";
+import { ScrollFrame } from "./scroll.ts";
 import type { TextMeasurer } from "./text.ts";
 
 type FrameConstructor = new (system: FrameSystem, name: string | null, parent: Frame | null) => Frame;
@@ -40,6 +45,13 @@ export interface TextureInfo {
   textureInfo(kind: TextureKind, name: string): TextureSize | null;
 }
 
+/** Runs the script `script` of `frame` with `args` after `self`, if the frame has a handler for it. */
+export interface ScriptHost {
+  runScript(frame: Frame, script: string, args: readonly unknown[]): void;
+}
+
+export const noScripts: ScriptHost = { runScript: () => {} };
+
 export const unknownTextureInfo: TextureInfo = { textureInfo: () => null };
 
 /**
@@ -54,6 +66,9 @@ export class FrameSystem {
   /** Frames without a parent, in creation order. */
   readonly rootFrames: Frame[] = [];
   readonly UIParent: Frame;
+  readonly input: InputController;
+  /** Where widget events such as `OnClick` and `OnValueChanged` go; replaced by whoever runs the scripts. */
+  scripts: ScriptHost = noScripts;
   private layoutVersion = 0;
   private lastId = 0;
   private readonly names = new Map<string, Region>();
@@ -62,6 +77,7 @@ export class FrameSystem {
     this.measurer = measurer;
     this.screen = screen;
     this.textures = textures;
+    this.input = new InputController(this);
     this.UIParent = new Frame(this, "UIParent", null);
     this.UIParent.SetAllPoints();
   }

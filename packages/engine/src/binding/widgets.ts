@@ -1,5 +1,5 @@
 import type { LuaFunctionRef, LuaRuntime, LuaTableRef, LuaValue } from "@wow-storybook/contracts";
-import { Frame, Region, WidgetError, type FrameSystem } from "../frames/index.ts";
+import { EditBox, Frame, Region, WidgetError, type FrameSystem, type ScriptHost } from "../frames/index.ts";
 import type { ErrorLog, Phase } from "./errors.ts";
 
 type HostResult = LuaValue[] | LuaValue | void;
@@ -63,12 +63,12 @@ const SCRIPTS_BY_TYPE: ReadonlyArray<readonly [type: string, scripts: readonly s
   ["StatusBar", ["OnValueChanged", "OnMinMaxChanged"]],
 ];
 
-export function isFunction(value: LuaValue | undefined): value is LuaFunctionRef {
-  return value !== null && typeof value === "object" && value.kind === "function";
+export function isFunction(value: unknown): value is LuaFunctionRef {
+  return value !== null && typeof value === "object" && "kind" in value && value.kind === "function";
 }
 
-export function isTable(value: LuaValue | undefined): value is LuaTableRef {
-  return value !== null && typeof value === "object" && value.kind === "table";
+export function isTable(value: unknown): value is LuaTableRef {
+  return value !== null && typeof value === "object" && "kind" in value && value.kind === "table";
 }
 
 function modelMethodNames(prototype: object): string[] {
@@ -92,7 +92,7 @@ function frameLabel(frame: Frame): string {
  * starts with a capital letter) plus the script and event methods kept here.
  * A `WidgetError` thrown by the model becomes a Lua error at the calling line.
  */
-export class WidgetBinding {
+export class WidgetBinding implements ScriptHost {
   readonly system: FrameSystem;
   private readonly lua: LuaRuntime;
   private readonly errors: ErrorLog;
@@ -113,6 +113,7 @@ export class WidgetBinding {
     this.system = system;
     this.errors = errors;
     this.callerStack = callerStack;
+    system.scripts = this;
     this.frameMethods = new Map<string, FrameMethod>([
       ["SetScript", (frame, [script, handler]) => this.setScript(frame, script, handler)],
       ["GetScript", (frame, [script]) => this.scriptEntry(frame, this.checkScript(frame, script, "GetScript"))?.handler ?? null],
@@ -160,12 +161,14 @@ export class WidgetBinding {
     }
   }
 
-  private runScript(frame: Frame, script: string, args: LuaValue[], phase: Phase = "script"): void {
+  /** Runs the handler and hooks of `script` on `frame` with `self` and `args`; model objects in `args` become their Lua tables. */
+  runScript(frame: Frame, script: string, args: readonly unknown[], phase: Phase = "script"): void {
     const entry = this.scripts.get(frame)?.get(script);
     if (entry === undefined) return;
     const self = this.tableOf(frame);
+    const luaArgs = args.map((arg) => this.toLua(arg));
     const handlers = entry.handler === null ? [...entry.hooks] : [entry.handler, ...entry.hooks];
-    for (const handler of handlers) this.errors.call(phase, handler, [self, ...args]);
+    for (const handler of handlers) this.errors.call(phase, handler, [self, ...luaArgs]);
   }
 
   private reportTemplates(templates: string): void {
@@ -231,6 +234,7 @@ export class WidgetBinding {
   private toLua(value: unknown): LuaValue {
     if (value === null || typeof value === "boolean" || typeof value === "number" || typeof value === "string") return value;
     if (value instanceof Region) return this.tableOf(value);
+    if (isTable(value) || isFunction(value)) return value;
     throw new Error(`widget method returned a value Lua cannot hold: ${typeof value}`);
   }
 
@@ -241,7 +245,9 @@ export class WidgetBinding {
     const result = action();
     subtree.forEach((member, index) => {
       const visible = member.IsVisible();
-      if (visible !== before[index]) this.runScript(member, visible ? "OnShow" : "OnHide", []);
+      if (visible === before[index]) return;
+      if (member instanceof EditBox) member.visibilityChanged(visible);
+      this.runScript(member, visible ? "OnShow" : "OnHide", []);
     });
     return result;
   }

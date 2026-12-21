@@ -751,8 +751,8 @@ export class Line extends TextureBase {
   }
 }
 
-const JUSTIFY_H = ["LEFT", "CENTER", "RIGHT"] as const;
-const JUSTIFY_V = ["TOP", "MIDDLE", "BOTTOM"] as const;
+export const JUSTIFY_H = ["LEFT", "CENTER", "RIGHT"] as const;
+export const JUSTIFY_V = ["TOP", "MIDDLE", "BOTTOM"] as const;
 
 /**
  * Text region. Without an explicit width (or two horizontal anchors) it takes

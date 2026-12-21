@@ -1,0 +1,289 @@
+import type { DrawLayer } from "@wow-storybook/contracts";
+import { checkEnum, luaTruthy, optionalString } from "./args.ts";
+import { WidgetError } from "./errors.ts";
+import { FRAME_TYPES, Frame } from "./frame.ts";
+import { FontString, Texture, objectTypes, type ObjectTypes } from "./region.ts";
+
+const BUTTON_TYPES = objectTypes(FRAME_TYPES, "Button");
+const CHECK_BUTTON_TYPES = objectTypes(BUTTON_TYPES, "CheckButton");
+
+const DEFAULT_FONT = { path: "Fonts\\FRIZQT__.TTF", height: 12, flags: "" } as const;
+const BUTTON_STATES = ["NORMAL", "PUSHED"] as const;
+const CLICK_REGISTRATION = /^(any|leftbutton|rightbutton|middlebutton|button4|button5)(up|down)$/;
+
+type TextureSlot = "normal" | "pushed" | "highlight" | "disabled";
+type FontSlot = "normal" | "highlight" | "disabled";
+
+/**
+ * A clickable frame. Its text lives in a FontString that is created, with a
+ * default font and centred on the button, by the first `SetText`, or
+ * supplied with `SetFontString`. Of the normal, pushed and disabled textures
+ * only the one for the current state is shown, falling back to the normal
+ * one; the highlight texture is shown while the mouse is over an enabled
+ * button or the highlight is locked.
+ */
+export class Button extends Frame {
+  protected override mouseEnabled = true;
+  protected enabled = true;
+  private fontString: FontString | null = null;
+  private readonly textures: Record<TextureSlot, Texture | null> = { normal: null, pushed: null, highlight: null, disabled: null };
+  private readonly fontObjects: Record<FontSlot, unknown> = { normal: null, highlight: null, disabled: null };
+  private state: (typeof BUTTON_STATES)[number] = "NORMAL";
+  private stateLocked = false;
+  private highlightLocked = false;
+  private hovered = false;
+  private clicks: ReadonlySet<string> = new Set(["leftbuttonup"]);
+
+  protected override objectTypes(): ObjectTypes {
+    return BUTTON_TYPES;
+  }
+
+  private centred(fontString: FontString): FontString {
+    if (fontString.GetNumPoints() === 0) fontString.SetPoint("CENTER");
+    return fontString;
+  }
+
+  SetText(text: unknown): void {
+    if (this.fontString === null) {
+      const created = this.CreateFontString(undefined, "OVERLAY");
+      created.SetFont(DEFAULT_FONT.path, DEFAULT_FONT.height, DEFAULT_FONT.flags);
+      this.fontString = this.centred(created);
+    }
+    this.fontString.SetText(text);
+  }
+
+  GetText(): string {
+    return this.fontString?.GetText() ?? "";
+  }
+
+  GetFontString(): FontString | null {
+    return this.fontString;
+  }
+
+  SetFontString(fontString: unknown): void {
+    if (!(fontString instanceof FontString)) throw new WidgetError(`Usage: ${this.label()}:SetFontString(fontString)`);
+    if (fontString.GetParent() !== this) fontString.SetParent(this);
+    this.fontString = this.centred(fontString);
+  }
+
+  /** Shows `value` as the texture of a button state: a path, a file id, or a texture, which is adopted and stretched over the button unless it has points. */
+  protected adoptTexture(current: Texture | null, value: unknown, layer: DrawLayer): Texture {
+    if (value instanceof Texture) {
+      if (current !== null && current !== value) current.Hide();
+      if (value.GetParent() !== this) value.SetParent(this);
+      if (value.GetNumPoints() === 0) value.SetAllPoints();
+      return value;
+    }
+    const texture = current ?? this.CreateTexture(undefined, layer);
+    if (current === null) texture.SetAllPoints();
+    texture.SetTexture(value);
+    return texture;
+  }
+
+  private setSlotTexture(slot: TextureSlot, value: unknown): void {
+    this.textures[slot] = this.adoptTexture(this.textures[slot], value, slot === "highlight" ? "HIGHLIGHT" : "ARTWORK");
+    this.refreshVisuals();
+  }
+
+  SetNormalTexture(value: unknown): void {
+    this.setSlotTexture("normal", value);
+  }
+
+  GetNormalTexture(): Texture | null {
+    return this.textures.normal;
+  }
+
+  SetPushedTexture(value: unknown): void {
+    this.setSlotTexture("pushed", value);
+  }
+
+  GetPushedTexture(): Texture | null {
+    return this.textures.pushed;
+  }
+
+  SetHighlightTexture(value: unknown): void {
+    this.setSlotTexture("highlight", value);
+  }
+
+  GetHighlightTexture(): Texture | null {
+    return this.textures.highlight;
+  }
+
+  SetDisabledTexture(value: unknown): void {
+    this.setSlotTexture("disabled", value);
+  }
+
+  GetDisabledTexture(): Texture | null {
+    return this.textures.disabled;
+  }
+
+  SetNormalFontObject(font: unknown): void {
+    this.fontObjects.normal = font ?? null;
+  }
+
+  GetNormalFontObject(): unknown {
+    return this.fontObjects.normal;
+  }
+
+  SetHighlightFontObject(font: unknown): void {
+    this.fontObjects.highlight = font ?? null;
+  }
+
+  GetHighlightFontObject(): unknown {
+    return this.fontObjects.highlight;
+  }
+
+  SetDisabledFontObject(font: unknown): void {
+    this.fontObjects.disabled = font ?? null;
+  }
+
+  GetDisabledFontObject(): unknown {
+    return this.fontObjects.disabled;
+  }
+
+  protected refreshVisuals(): void {
+    const { normal, pushed, highlight, disabled } = this.textures;
+    let current = normal;
+    if (!this.enabled) current = disabled ?? normal;
+    else if (this.state === "PUSHED") current = pushed ?? normal;
+    for (const texture of [normal, pushed, disabled]) texture?.SetShown(texture === current);
+    highlight?.SetShown((this.hovered && this.enabled) || this.highlightLocked);
+  }
+
+  private setEnabledState(enabled: boolean): void {
+    if (this.enabled === enabled) return;
+    this.enabled = enabled;
+    this.refreshVisuals();
+    this.system.scripts.runScript(this, enabled ? "OnEnable" : "OnDisable", []);
+  }
+
+  Enable(): void {
+    this.setEnabledState(true);
+  }
+
+  Disable(): void {
+    this.setEnabledState(false);
+  }
+
+  SetEnabled(enabled: unknown): void {
+    this.setEnabledState(luaTruthy(enabled));
+  }
+
+  IsEnabled(): boolean {
+    return this.enabled;
+  }
+
+  /** The click types that run `OnClick`, as `"LeftButtonUp"`, `"RightButtonDown"`, `"AnyUp"` and so on. A new button takes `"LeftButtonUp"` only. */
+  RegisterForClicks(...registrations: unknown[]): void {
+    const usage = `Usage: ${this.label()}:RegisterForClicks([clickType1 [, clickType2...]])`;
+    this.clicks = new Set(
+      registrations.map((registration) => {
+        const name = typeof registration === "string" ? registration.toLowerCase() : "";
+        if (!CLICK_REGISTRATION.test(name)) throw new WidgetError(usage);
+        return name;
+      }),
+    );
+  }
+
+  registersClick(button: string, down: boolean): boolean {
+    const direction = down ? "down" : "up";
+    return this.clicks.has(`any${direction}`) || this.clicks.has(`${button.toLowerCase()}${direction}`);
+  }
+
+  /** Runs `PreClick`, `OnClick` and `PostClick`; a disabled button does nothing. */
+  Click(button?: unknown, down?: unknown): void {
+    if (!this.enabled) return;
+    const name = optionalString(button, `Usage: ${this.label()}:Click([button [, down]])`) ?? "LeftButton";
+    const args = [name, luaTruthy(down)];
+    this.system.scripts.runScript(this, "PreClick", args);
+    this.activate();
+    this.system.scripts.runScript(this, "OnClick", args);
+    this.system.scripts.runScript(this, "PostClick", args);
+  }
+
+  protected activate(): void {}
+
+  /** `"NORMAL"` or `"PUSHED"`; with `locked` the state stays until it is set again. */
+  SetButtonState(state: unknown, locked?: unknown): void {
+    this.state = checkEnum(state, BUTTON_STATES, `Usage: ${this.label()}:SetButtonState("state" [, locked])`);
+    this.stateLocked = luaTruthy(locked);
+    this.refreshVisuals();
+  }
+
+  GetButtonState(): string {
+    return this.state;
+  }
+
+  /** Called when the mouse presses or releases this button; a locked state is kept. */
+  setPressed(pressed: boolean): void {
+    if (this.stateLocked) return;
+    this.state = pressed ? "PUSHED" : "NORMAL";
+    this.refreshVisuals();
+  }
+
+  /** Called when the mouse enters or leaves this button. */
+  setHovered(hovered: boolean): void {
+    this.hovered = hovered;
+    this.refreshVisuals();
+  }
+
+  LockHighlight(): void {
+    this.highlightLocked = true;
+    this.refreshVisuals();
+  }
+
+  UnlockHighlight(): void {
+    this.highlightLocked = false;
+    this.refreshVisuals();
+  }
+}
+
+/** A button that toggles on each click, before `OnClick` runs, and shows a texture while checked. */
+export class CheckButton extends Button {
+  private checked = false;
+  private checkedTexture: Texture | null = null;
+  private disabledCheckedTexture: Texture | null = null;
+
+  protected override objectTypes(): ObjectTypes {
+    return CHECK_BUTTON_TYPES;
+  }
+
+  SetChecked(checked: unknown): void {
+    this.checked = luaTruthy(checked);
+    this.refreshVisuals();
+  }
+
+  GetChecked(): boolean {
+    return this.checked;
+  }
+
+  SetCheckedTexture(value: unknown): void {
+    this.checkedTexture = this.adoptTexture(this.checkedTexture, value, "ARTWORK");
+    this.refreshVisuals();
+  }
+
+  GetCheckedTexture(): Texture | null {
+    return this.checkedTexture;
+  }
+
+  SetDisabledCheckedTexture(value: unknown): void {
+    this.disabledCheckedTexture = this.adoptTexture(this.disabledCheckedTexture, value, "ARTWORK");
+    this.refreshVisuals();
+  }
+
+  GetDisabledCheckedTexture(): Texture | null {
+    return this.disabledCheckedTexture;
+  }
+
+  protected override activate(): void {
+    this.checked = !this.checked;
+    this.refreshVisuals();
+  }
+
+  protected override refreshVisuals(): void {
+    super.refreshVisuals();
+    const disabledChecked = this.checked && !this.enabled && this.disabledCheckedTexture !== null;
+    this.checkedTexture?.SetShown(this.checked && !disabledChecked);
+    this.disabledCheckedTexture?.SetShown(disabledChecked);
+  }
+}

@@ -77,6 +77,7 @@ export class Clock {
       if (this.timers.includes(timer)) timer.due = this.time + timer.interval;
     }
     this.widgets.update(seconds);
+    this.widgets.system.input.refreshHover();
   }
 
   private schedule(method: string, seconds: LuaValue | undefined, callback: LuaValue | undefined, iterations: number | null, withHandle: boolean): LuaTableRef | undefined {
