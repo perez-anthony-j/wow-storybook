@@ -49,10 +49,14 @@ class Planner {
   readonly problems: XmlProblem[] = [];
   readonly unrecognised: UnrecognisedXml[] = [];
   private readonly files: AddonFiles;
+  private readonly entryPath: string;
+  private readonly folder: string;
   private readonly listings = new Map<string, Promise<ReadonlyMap<string, string>>>();
 
-  constructor(files: AddonFiles) {
+  constructor(files: AddonFiles, entryPath: string) {
     this.files = files;
+    this.entryPath = entryPath;
+    this.folder = entryPath.slice(0, entryPath.indexOf("/") + 1).toLowerCase();
   }
 
   async xmlFile(path: string, at: SourceLocation | null, including: readonly string[]): Promise<void> {
@@ -130,6 +134,7 @@ class Planner {
 
   private async resolve(path: string): Promise<string | null> {
     const top = path.slice(0, path.indexOf("/") + 1);
+    if (top.toLowerCase() !== this.folder) return null;
     let listing = this.listings.get(top);
     if (listing === undefined) {
       listing = this.files.list(top).then((paths) => new Map(paths.map((stored) => [stored.toLowerCase(), stored])));
@@ -139,7 +144,7 @@ class Planner {
   }
 
   private problem(at: SourceLocation | null, message: string): void {
-    if (at === null) this.problems.push({ message, file: null, line: null });
+    if (at === null) this.problems.push({ message, file: this.entryPath, line: null });
     else this.problems.push({ message: `${at.file}:${at.line}: ${message}`, file: at.file, line: at.line });
   }
 }
@@ -148,12 +153,14 @@ class Planner {
  * The steps the loader performs for the XML file at `path` (relative to the
  * AddOns directory), in document order, with `<Include>` files expanded in
  * place. `<Include>` and `<Script file=>` paths are relative to the including
- * file and are looked up without regard to case. Files that cannot be read,
+ * file and are looked up without regard to case, inside the folder `path`
+ * starts with; a path that leaves it is not looked up. Files that cannot be read,
  * XML that is not well-formed and include cycles are reported in `problems`;
  * a file that fails to parse contributes no steps.
  */
 export async function planXmlLoad(files: AddonFiles, path: string): Promise<LoadPlan> {
-  const planner = new Planner(files);
-  await planner.xmlFile(normalize(path), null, []);
+  const entry = normalize(path);
+  const planner = new Planner(files, entry);
+  await planner.xmlFile(entry, null, []);
   return { steps: planner.steps, problems: planner.problems, unrecognised: planner.unrecognised };
 }

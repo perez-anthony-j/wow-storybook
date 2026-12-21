@@ -80,7 +80,7 @@ describe("TOC", () => {
     });
     expect(session.printed).toEqual(["before", "xml", "after"]);
     expect(session.result().errors).toEqual([
-      { message: "Couldn't open MyAddon/Missing.xml", file: null, line: null, call: null, stack: null, phase: "load" },
+      { message: "Couldn't open MyAddon/Missing.xml", file: "MyAddon/Missing.xml", line: null, call: null, stack: null, phase: "load" },
     ]);
   });
 

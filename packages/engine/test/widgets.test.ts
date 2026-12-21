@@ -430,6 +430,15 @@ describe("ScrollFrame", () => {
     expect(session.printed).toEqual(["range 0 300", "range 0 150"]);
   });
 
+  it("runs OnScrollRangeChanged on the next frame when the scroll child is resized", async () => {
+    const session = await run(...SCROLL, "scroll:SetScript('OnScrollRangeChanged', function(self, x, y) print('range', x, y) end)");
+    expect(session.printed).toEqual(["range 0 300"]);
+    lua.run("Child:SetHeight(250)", "=test");
+    session.advance(0.016);
+    session.advance(0.016);
+    expect(session.printed).toEqual(["range 0 300", "range 0 150"]);
+  });
+
   it("replaces the scroll child and releases the old one", async () => {
     const session = await run(
       ...SCROLL,

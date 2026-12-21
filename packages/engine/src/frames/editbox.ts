@@ -11,7 +11,9 @@ const ARROW_KEYS = new Set(["LEFT", "RIGHT", "UP", "DOWN"]);
 /**
  * A text field. The cursor and the highlighted range count characters, not
  * bytes. `SetText` and `Insert` run `OnTextChanged` with `userInput` false,
- * typing and the editing keys with it true.
+ * typing and the editing keys with it true. A cursor move runs
+ * `OnCursorChanged` with the cursor's offset from the top-left of the text,
+ * found without word wrap, a width of 0 and the font height.
  */
 export class EditBox extends Frame {
   protected override mouseEnabled = true;
@@ -45,8 +47,17 @@ export class EditBox extends Frame {
     const added = [...insert].slice(0, room);
     characters.splice(start, end - start, ...added);
     this.text = characters.join("");
-    this.cursor = start + added.length;
     this.selection = null;
+    this.moveCursor(start + added.length);
+  }
+
+  private moveCursor(position: number): void {
+    if (position === this.cursor) return;
+    this.cursor = position;
+    const lines = [...this.text].slice(0, position).join("").split("\n");
+    const height = this.font?.height ?? 0;
+    const x = this.font === null ? 0 : this.system.measurer.measureWidth(lines.at(-1) ?? "", this.font);
+    this.system.scripts.runScript(this, "OnCursorChanged", [x, (1 - lines.length) * height, 0, height]);
   }
 
   private edit(start: number, end: number, insert: string, userInput: boolean): void {
@@ -78,8 +89,8 @@ export class EditBox extends Frame {
   }
 
   SetCursorPosition(position: unknown): void {
-    this.cursor = Math.min(this.length(), Math.max(0, Math.trunc(checkNumber(position, `Usage: ${this.label()}:SetCursorPosition(position)`))));
     this.selection = null;
+    this.moveCursor(Math.min(this.length(), Math.max(0, Math.trunc(checkNumber(position, `Usage: ${this.label()}:SetCursorPosition(position)`)))));
   }
 
   GetCursorPosition(): number {
@@ -191,12 +202,19 @@ export class EditBox extends Frame {
     return this.justifyH;
   }
 
-  /** Types one character at the cursor, replacing the highlighted range; a character the box does not accept is dropped. */
+  /**
+   * Types one character at the cursor, replacing the highlighted range, then
+   * runs `OnChar`; a character the box does not accept is dropped without
+   * `OnChar`. A space runs `OnSpacePressed` first, accepted or not.
+   */
   typeCharacter(character: string): void {
+    if (character === " ") this.system.scripts.runScript(this, "OnSpacePressed", []);
     if (this.numeric && !/^[0-9]$/.test(character)) return;
     if (!this.multiLine && character === "\n") return;
     const [start, end] = this.selectionRange();
+    const before = this.text;
     this.edit(start, end, character, true);
+    if (this.text !== before) this.system.scripts.runScript(this, "OnChar", [character]);
   }
 
   /** Applies the editing key named `key` (`"BACKSPACE"`, `"LEFT"`, `"ENTER"` and so on). */

@@ -258,4 +258,76 @@ describe("XML templates", () => {
       { message: 'MyAddon/Core.lua:2: CreateFrame(): Couldn\'t find inherited node "MissingTemplate"', file: "MyAddon/Core.lua", line: 2, phase: "load" },
     ]);
   });
+
+  it("sets defaultValue inside the minValue and maxValue range", async () => {
+    const session = await preview("Values.xml\nCore.lua", {
+      "Values.xml": `<Ui>
+        <Slider name="ValueSlider" parent="UIParent" minValue="0" maxValue="10" defaultValue="5"/>
+        <StatusBar name="ValueBar" parent="UIParent" minValue="0" maxValue="100" defaultValue="50"/>
+      </Ui>`,
+      "Core.lua": "print(ValueSlider:GetValue(), ValueBar:GetValue())",
+    });
+    expect(session.result().errors).toEqual([]);
+    expect(session.printed).toEqual(["5 50"]);
+  });
+
+  it("puts a button's text into its own or its template's ButtonText", async () => {
+    const session = await preview("Text.xml\nCore.lua", {
+      "Text.xml": `<Ui>
+        <Button name="TextTemplate" virtual="true">
+          <ButtonText parentKey="Label" font="Fonts\\FRIZQT__.TTF"><FontHeight val="10"/></ButtonText>
+        </Button>
+        <Button name="OwnText" parent="UIParent" text="Mine">
+          <ButtonText parentKey="Label" font="Fonts\\FRIZQT__.TTF"><FontHeight val="10"/></ButtonText>
+        </Button>
+        <Button name="InheritedText" parent="UIParent" inherits="TextTemplate" text="Theirs"/>
+      </Ui>`,
+      "Core.lua": [
+        "for _, b in ipairs({ OwnText, InheritedText }) do",
+        "  print(b:GetText(), b:GetFontString() == b.Label, b.Label:GetText(), select('#', b:GetRegions()))",
+        "end",
+      ].join("\n"),
+    });
+    expect(session.result().errors).toEqual([]);
+    expect(session.printed).toEqual(["Mine true Mine 1", "Theirs true Theirs 1"]);
+  });
+
+  it("lets a font string's own justification and spacing win over its font object's", async () => {
+    const session = await preview("Fonts.xml\nCore.lua", {
+      "Fonts.xml": `<Ui>
+        <Font name="JustifiedFont" font="Fonts\\FRIZQT__.TTF" justifyH="LEFT" justifyV="TOP" spacing="2"><FontHeight val="12"/></Font>
+        <Frame name="FontHolder" parent="UIParent">
+          <Layers>
+            <Layer level="OVERLAY">
+              <FontString parentKey="Own" inherits="JustifiedFont" justifyH="RIGHT" justifyV="BOTTOM" spacing="4"/>
+              <FontString parentKey="Inherited" inherits="JustifiedFont"/>
+            </Layer>
+          </Layers>
+        </Frame>
+      </Ui>`,
+      "Core.lua": [
+        "for _, key in ipairs({ 'Own', 'Inherited' }) do",
+        "  local fs = FontHolder[key]",
+        "  print(key, fs:GetJustifyH(), fs:GetJustifyV(), fs:GetSpacing())",
+        "end",
+      ].join("\n"),
+    });
+    expect(session.result().errors).toEqual([]);
+    expect(session.printed).toEqual(["Own RIGHT BOTTOM 4", "Inherited LEFT TOP 2"]);
+  });
+
+  it("places problems of a CreateFrame template at the full name of a calling file whose chunk name Lua shortens", async () => {
+    const path = "Libraries/SomeVendoredLibrary/WithAVeryLongFolderName/AndMore/Core.lua";
+    const session = await preview(`Templates.xml\n${path}`, {
+      "Templates.xml": `<Ui><Frame name="OddTemplate" virtual="true" useParentLevel="true"/></Ui>`,
+      [path]: "\nCreateFrame('Frame', nil, UIParent, 'OddTemplate')",
+    });
+    expect(session.result().errors.map(({ message, file, line }) => ({ message, file, line }))).toEqual([
+      {
+        message: `MyAddon/${path}:2: <Frame> attribute useParentLevel is not supported`,
+        file: `MyAddon/${path}`,
+        line: 2,
+      },
+    ]);
+  });
 });

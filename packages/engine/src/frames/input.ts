@@ -90,11 +90,11 @@ export class InputController {
     this.hovered = target;
     if (previous !== null) {
       if (previous instanceof Button) previous.setHovered(false);
-      this.run(previous, "OnLeave", [motion]);
+      if (!(previous instanceof Button) || previous.runsMotionScripts()) this.run(previous, "OnLeave", [motion]);
     }
     if (target !== null) {
       if (target instanceof Button) target.setHovered(true);
-      this.run(target, "OnEnter", [motion]);
+      if (!(target instanceof Button) || target.runsMotionScripts()) this.run(target, "OnEnter", [motion]);
     }
   }
 

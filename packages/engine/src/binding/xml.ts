@@ -136,7 +136,6 @@ const PROPERTY_METHODS: ReadonlyMap<string, string> = new Map([
   ["letters", "SetMaxLetters"],
   ["historyLines", "SetHistoryLines"],
   ["orientation", "SetOrientation"],
-  ["defaultValue", "SetValue"],
   ["valueStep", "SetValueStep"],
   ["obeyStepOnDrag", "SetObeyStepOnDrag"],
   ["reverseFill", "SetReverseFill"],
@@ -176,6 +175,7 @@ const SEPARATELY_APPLIED = new Set([
   "useAtlasSize",
   "minValue",
   "maxValue",
+  "defaultValue",
   "registerForClicks",
   "registerForDrag",
   "font",
@@ -301,8 +301,7 @@ export class XmlLoader {
     }
     const frame = this.widgets.createFrame(frameType, name, parent);
     if (inherits.length > 0) {
-      const caller = /^\s*(.+?):(\d+):/.exec(this.widgets.callerStack());
-      const at = { file: caller?.[1] ?? "CreateFrame", line: Number(caller?.[2] ?? 0) };
+      const at = this.errors.locate(this.widgets.callerStack()) ?? { file: "CreateFrame", line: 0 };
       const resolved = this.resolve({
         kind: "frame",
         type: frame.GetObjectType(),
@@ -385,13 +384,13 @@ export class XmlLoader {
         this.report(definition.at, `${label(definition)} attribute minValue is not supported`);
       }
     }
+    if (properties.defaultValue !== undefined) this.call(frame, definition, "defaultValue", "SetValue", [properties.defaultValue]);
     for (const attribute of ["registerForClicks", "registerForDrag"] as const) {
       const value = properties[attribute];
       const method = attribute === "registerForClicks" ? "RegisterForClicks" : "RegisterForDrag";
       if (value !== undefined) this.call(frame, definition, attribute, method, value.split(",").map((part) => part.trim()));
     }
     anchors.push(() => this.applyAnchors(frame, definition));
-    if (properties.text !== undefined) this.applyText(frame, definition, properties.text);
     for (const [slot, child] of definition.widgetChildren) {
       switch (child.kind) {
         case "texture":
@@ -426,6 +425,7 @@ export class XmlLoader {
           break;
       }
     }
+    if (properties.text !== undefined) this.applyText(frame, definition, properties.text);
     for (const layer of definition.layers) {
       for (const regionDefinition of layer.regions) {
         const region = this.createRegion(frame, regionDefinition, layer.level, layer.subLevel);
@@ -576,9 +576,10 @@ export class XmlLoader {
       const color = this.color(font.color, owner);
       if (color !== null) fontString.SetTextColor(...color);
     }
-    if (properties.justifyH !== undefined) fontString.SetJustifyH(properties.justifyH);
-    if (properties.justifyV !== undefined) fontString.SetJustifyV(properties.justifyV);
-    if (properties.spacing !== undefined) fontString.SetSpacing(properties.spacing);
+    const own = owner.properties;
+    if (properties.justifyH !== undefined && own.justifyH === undefined) fontString.SetJustifyH(properties.justifyH);
+    if (properties.justifyV !== undefined && own.justifyV === undefined) fontString.SetJustifyV(properties.justifyV);
+    if (properties.spacing !== undefined && own.spacing === undefined) fontString.SetSpacing(properties.spacing);
   }
 
   private applySlotTexture(frame: Frame, definition: FrameDefinition, slot: string, texture: TextureDefinition): void {

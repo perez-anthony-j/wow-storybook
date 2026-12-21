@@ -172,6 +172,21 @@ describe("hover", () => {
     expect(session.printed).toEqual(["a OnEnter true", "a OnLeave false"]);
   });
 
+  it("runs OnEnter and OnLeave on a disabled button only with motion scripts while disabled", async () => {
+    const session = await run(
+      ...BOX("a", 0, 0, 100, 100, "Button"),
+      ...REPORT("a", "OnEnter", "OnLeave"),
+      "a:Disable()",
+      "print(a:GetMotionScriptsWhileDisabled())",
+    );
+    session.frames.input.pointerMove(50, 50);
+    session.frames.input.pointerMove(500, 500);
+    lua.run("a:SetMotionScriptsWhileDisabled(true) print(a:GetMotionScriptsWhileDisabled())", "=test");
+    session.frames.input.pointerMove(50, 50);
+    session.frames.input.pointerMove(500, 500);
+    expect(session.printed).toEqual(["false", "true", "a OnEnter true", "a OnLeave true"]);
+  });
+
   it("shows the highlight texture while the pointer is over an enabled button", async () => {
     const session = await run(
       ...BOX("a", 0, 0, 100, 100, "Button"),
@@ -577,6 +592,31 @@ describe("keyboard", () => {
     since();
     session.frames.input.keyDown("B");
     expect(since()).toEqual(["high OnKeyDown B"]);
+  });
+
+  it("runs OnSpacePressed, OnCursorChanged and OnChar while typing, OnChar only for an accepted character", async () => {
+    const session = await run(...EDIT, "e:SetMaxLetters(3)", "e:SetFocus()", ...REPORT("e", "OnChar", "OnSpacePressed", "OnCursorChanged"));
+    const since = newLines(session);
+    since();
+    session.frames.input.typeText("a bc");
+    expect(since()).toEqual([
+      "e OnCursorChanged 6 0 0 12",
+      "e OnTextChanged true",
+      "e OnChar a",
+      "e OnSpacePressed",
+      "e OnCursorChanged 12 0 0 12",
+      "e OnTextChanged true",
+      "e OnChar  ",
+      "e OnCursorChanged 18 0 0 12",
+      "e OnTextChanged true",
+      "e OnChar b",
+    ]);
+    session.frames.input.keyDown("LEFT");
+    session.frames.input.keyDown("LEFT");
+    lua.run("e:SetCursorPosition(1)", "=test");
+    expect(since()).toEqual(["e OnCursorChanged 12 0 0 12", "e OnArrowPressed LEFT", "e OnCursorChanged 6 0 0 12", "e OnArrowPressed LEFT"]);
+    lua.run("e:SetMultiLine(true) e:SetMaxLetters(0) e:SetText('ab\\ncd')", "=test");
+    expect(since()).toEqual(["e OnCursorChanged 12 -12 0 12", "e OnTextChanged false"]);
   });
 
   it("moves focus between edit boxes when each is pressed", async () => {

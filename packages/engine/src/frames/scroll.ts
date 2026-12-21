@@ -77,6 +77,11 @@ export class ScrollFrame extends Frame {
   /** Re-lays out the scroll child and runs `OnScrollRangeChanged` when either range differs from the last one reported. */
   UpdateScrollChildRect(): void {
     this.system.invalidate();
+    this.refreshScrollRange();
+  }
+
+  /** Runs `OnScrollRangeChanged` when either range differs from the last one reported; the clock calls it every frame. */
+  refreshScrollRange(): void {
     const range = [this.GetHorizontalScrollRange(), this.GetVerticalScrollRange()] as const;
     if (range[0] === this.reportedRange[0] && range[1] === this.reportedRange[1]) return;
     this.reportedRange = range;

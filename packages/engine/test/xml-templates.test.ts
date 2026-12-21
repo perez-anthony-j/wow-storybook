@@ -221,12 +221,34 @@ describe("planXmlLoad", () => {
     expect(resolved[0]?.definition.layers[0]?.regions[0]).toMatchObject({ properties: { parentKey: "Icon", file: "Interface\\Icons\\Plan" } });
   });
 
-  it("reports a missing entry file without a position", async () => {
+  it("reports a missing entry file at its own name without a line", async () => {
     expect(await planXmlLoad(memoryFiles({}), "PlanAddon/Nope.xml")).toEqual({
       steps: [],
-      problems: [{ message: "Couldn't open PlanAddon/Nope.xml", file: null, line: null }],
+      problems: [{ message: "Couldn't open PlanAddon/Nope.xml", file: "PlanAddon/Nope.xml", line: null }],
       unrecognised: [],
     });
+  });
+
+  it("reports includes and script files outside the addon folder without asking for them", async () => {
+    const files = memoryFiles({
+      "Out/Out.xml": `<Ui>\n<Include file="..\\..\\x.xml"/>\n<Script file="..\\Other\\y.lua"/>\n<Script file="ok.lua"/>\n</Ui>`,
+      "Out/ok.lua": "Ok = true",
+    });
+    const asked: string[] = [];
+    const scoped = {
+      list: (prefix: string) => {
+        asked.push(prefix);
+        return prefix === "Out/" ? files.list(prefix) : Promise.reject(new Error(`refused ${prefix}`));
+      },
+      readText: (path: string) => (path.startsWith("Out/") ? files.readText(path) : Promise.reject(new Error(`refused ${path}`))),
+    };
+    const plan = await planXmlLoad(scoped, "Out/Out.xml");
+    expect(plan.problems).toEqual([
+      { message: "Out/Out.xml:2: Couldn't open x.xml", file: "Out/Out.xml", line: 2 },
+      { message: "Out/Out.xml:3: Couldn't open Other/y.lua", file: "Out/Out.xml", line: 3 },
+    ]);
+    expect(plan.steps.map(summary)).toEqual(["lua Out/ok.lua"]);
+    expect(asked).toEqual(["Out/"]);
   });
 
   it("reports include cycles", async () => {

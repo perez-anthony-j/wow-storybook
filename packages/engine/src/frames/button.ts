@@ -32,6 +32,7 @@ export class Button extends Frame {
   private stateLocked = false;
   private highlightLocked = false;
   private hovered = false;
+  private motionScriptsWhileDisabled = false;
   private clicks: ReadonlySet<string> = new Set(["leftbuttonup"]);
 
   protected override objectTypes(): ObjectTypes {
@@ -171,6 +172,19 @@ export class Button extends Frame {
 
   IsEnabled(): boolean {
     return this.enabled;
+  }
+
+  SetMotionScriptsWhileDisabled(motionScripts: unknown): void {
+    this.motionScriptsWhileDisabled = luaTruthy(motionScripts);
+  }
+
+  GetMotionScriptsWhileDisabled(): boolean {
+    return this.motionScriptsWhileDisabled;
+  }
+
+  /** Whether `OnEnter` and `OnLeave` run: always while enabled, while disabled only with `SetMotionScriptsWhileDisabled(true)`. */
+  runsMotionScripts(): boolean {
+    return this.enabled || this.motionScriptsWhileDisabled;
   }
 
   /** The click types that run `OnClick`, as `"LeftButtonUp"`, `"RightButtonDown"`, `"AnyUp"` and so on. A new button takes `"LeftButtonUp"` only. */
