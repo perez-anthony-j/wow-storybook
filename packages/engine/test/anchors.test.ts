@@ -83,6 +83,42 @@ describe("anchor solver", () => {
     expect(frame.GetPoint()).toEqual(["BOTTOMLEFT", system.UIParent, "BOTTOMLEFT", 7, 8]);
   });
 
+  it("accepts nil in every optional SetPoint position", () => {
+    const parent = system.CreateFrame("Frame", null, system.UIParent);
+    parent.SetSize(200, 100);
+    parent.SetPoint("BOTTOMLEFT", 100, 100);
+    const other = system.CreateFrame("Frame", null, system.UIParent);
+    const frame = system.CreateFrame("Frame", null, parent);
+    frame.SetSize(10, 10);
+    frame.SetPoint("TOPLEFT", undefined, undefined, 5, -5);
+    expect(frame.GetPoint()).toEqual(["TOPLEFT", parent, "TOPLEFT", 5, -5]);
+    expectRect(frame.GetRect(), [105, 185, 10, 10]);
+    const forms: [unknown[], unknown[]][] = [
+      [[null, null, 5, -5], [parent, "TOPLEFT", 5, -5]],
+      [[undefined, "BOTTOMLEFT", 5, -5], [parent, "BOTTOMLEFT", 5, -5]],
+      [[undefined, 5, -5], [parent, "TOPLEFT", 5, -5]],
+      [[other, undefined, 5, -5], [other, "TOPLEFT", 5, -5]],
+      [[other, "BOTTOMLEFT", undefined, -5], [other, "BOTTOMLEFT", 0, -5]],
+      [[other, "BOTTOMLEFT", 5, undefined], [other, "BOTTOMLEFT", 5, 0]],
+      [[undefined, undefined, undefined, undefined], [parent, "TOPLEFT", 0, 0]],
+      [[undefined], [parent, "TOPLEFT", 0, 0]],
+      [[other, undefined], [other, "TOPLEFT", 0, 0]],
+      [[undefined, -3], [parent, "TOPLEFT", -3, 0]],
+    ];
+    for (const [args, expected] of forms) {
+      frame.SetPoint("TOPLEFT", ...args);
+      expect(frame.GetPoint()).toEqual(["TOPLEFT", ...expected]);
+    }
+  });
+
+  it("lets the anchor set first decide an edge two anchors share", () => {
+    const frame = system.CreateFrame("Frame", null, system.UIParent);
+    frame.SetSize(10, 10);
+    frame.SetPoint("TOPLEFT", 10, -10);
+    frame.SetPoint("BOTTOMLEFT", 30, 20);
+    expectRect(frame.GetRect(), [10, 20, 10, 768 - 30]);
+  });
+
   it("replaces an anchor set twice on the same point and keeps its order", () => {
     const frame = system.CreateFrame("Frame", null, system.UIParent);
     frame.SetPoint("TOPLEFT", 1, 1);
@@ -242,9 +278,14 @@ describe("anchor solver", () => {
     expect(snapshot.nodes.find((node) => node.id === label.id)).toMatchObject({
       objectType: "FontString",
       text: "Go",
+      font: "Fonts\\FRIZQT__.TTF",
       fontHeight: 12,
+      fontFlags: "",
+      stringWidth: 12,
+      stringHeight: 12,
       rect: { width: 12, height: 12 },
     });
+    expect(textureNode).toMatchObject({ font: null, fontFlags: null, stringWidth: null, stringHeight: null });
     expect(snapshot.nodes.find((node) => node.id === outer.id)).toMatchObject({
       name: "Outer",
       objectType: "Button",

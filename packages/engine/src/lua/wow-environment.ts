@@ -1,20 +1,28 @@
 /**
- * Lua source run once in every new runtime. It adds the pure Lua-level
+ * Lua source run once in every new runtime, called with two host functions:
+ * `report(message, stack)`, which receives errors reaching the default error
+ * handler, and `clock()`, which returns milliseconds. It adds the Lua-level
  * globals the WoW client adds on top of stock Lua 5.1 and removes the
  * libraries the client does not expose.
  */
 export const WOW_ENVIRONMENT_LUA = `
+local report, clock = ...
 local _G = _G
-local string, table, math, os, debug = string, table, math, os, debug
-local error, select, tostring, type, unpack, next, xpcall = error, select, tostring, type, unpack, next, xpcall
-local strfind, strsub, gsub = string.find, string.sub, string.gsub
+local string, table, math, os = string, table, math, os
+local error, select, tostring, type, unpack, next, pairs = error, select, tostring, type, unpack, next, pairs
+local stockxpcall = xpcall
+local strfind, strsub, gsub, strlower, format = string.find, string.sub, string.gsub, string.lower, string.format
 local floor = math.floor
+local traceback, getlocal = debug.traceback, debug.getlocal
 
 local function escapeset(chars)
   return "[" .. gsub(chars, "[%]%^%-%%]", "%%%0") .. "]"
 end
 
 local function strsplit(delimiter, subject, pieces)
+  if delimiter == "" then
+    return subject
+  end
   local pattern = escapeset(delimiter)
   local results, count, start = {}, 0, 1
   while not pieces or count < pieces - 1 do
@@ -40,6 +48,9 @@ local function strconcat(...)
 end
 
 local function strtrim(subject, chars)
+  if chars == "" then
+    return subject
+  end
   local set = escapeset(chars or " \\t\\r\\n")
   return (gsub(gsub(subject, "^" .. set .. "+", ""), set .. "+$", ""))
 end
@@ -59,6 +70,25 @@ local function wipe(t)
   return t
 end
 
+local function strsplittable(delimiter, subject, pieces)
+  return { strsplit(delimiter, subject, pieces) }
+end
+
+local function strlenutf8(subject)
+  local _, count = gsub(subject, "[^\\128-\\191]", "")
+  return count
+end
+
+local function strcmputf8i(a, b)
+  a, b = strlower(a), strlower(b)
+  if a < b then
+    return -1
+  elseif a > b then
+    return 1
+  end
+  return 0
+end
+
 string.split = strsplit
 string.join = strjoin
 string.trim = strtrim
@@ -69,6 +99,9 @@ _G.strjoin = strjoin
 _G.strconcat = strconcat
 _G.strtrim = strtrim
 _G.tostringall = tostringall
+_G.strsplittable = strsplittable
+_G.strlenutf8 = strlenutf8
+_G.strcmputf8i = strcmputf8i
 _G.strbyte = string.byte
 _G.strchar = string.char
 _G.strfind = string.find
@@ -104,6 +137,7 @@ _G.log10 = math.log10
 _G.frexp = math.frexp
 _G.ldexp = math.ldexp
 _G.random = math.random
+_G.fastrandom = math.random
 _G.deg = math.deg
 _G.rad = math.rad
 
@@ -136,14 +170,23 @@ local function bitwise(a, b, combine)
   return result
 end
 
+local function fold(combine, a, ...)
+  local result = u32(a)
+  for i = 1, select("#", ...) do
+    result = bitwise(result, (select(i, ...)), combine)
+  end
+  return result
+end
+
 local function both(x, y) return x == 1 and y == 1 end
 local function either(x, y) return x == 1 or y == 1 end
 local function differ(x, y) return x ~= y end
 
 _G.bit = {
-  band = function(a, b) return bitwise(a, b, both) end,
-  bor = function(a, b) return bitwise(a, b, either) end,
-  bxor = function(a, b) return bitwise(a, b, differ) end,
+  band = function(...) return fold(both, ...) end,
+  bor = function(...) return fold(either, ...) end,
+  bxor = function(...) return fold(differ, ...) end,
+  mod = function(a, b) return u32(a) % u32(b) end,
   bnot = function(a) return TWO32 - 1 - u32(a) end,
   lshift = function(a, n) return u32(a) * 2 ^ n % TWO32 end,
   rshift = function(a, n) return floor(u32(a) / 2 ^ n) end,
@@ -161,14 +204,45 @@ _G.date = os.date
 _G.difftime = os.difftime
 _G.os = { time = os.time, date = os.date, clock = os.clock, difftime = os.difftime }
 
-local traceback = debug.traceback
+_G.GetTime = function()
+  return floor(clock()) / 1000
+end
+
+_G.GetTimePreciseSec = function()
+  return clock() / 1000
+end
+
+_G.debugprofilestop = clock
+
 _G.debugstack = function(start)
   return (gsub(traceback("", (start or 1) + 1), "^\\nstack traceback:\\n", ""))
 end
 
-local errorhandler = function(message)
-  return message
+_G.debuglocals = function(level)
+  local lines, index = {}, 1
+  while true do
+    local name, value = getlocal((level or 1) + 1, index)
+    if not name then
+      break
+    end
+    lines[index] = name .. " = " .. (type(value) == "string" and format("%q", value) or tostring(value))
+    index = index + 1
+  end
+  return table.concat(lines, "\\n")
 end
+
+local function xpcall(fn, handler, ...)
+  local count, args = select("#", ...), { ... }
+  return stockxpcall(function() return fn(unpack(args, 1, count)) end, handler)
+end
+
+_G.xpcall = xpcall
+
+local function defaulterrorhandler(message)
+  report(tostring(message), traceback("", 2))
+end
+
+local errorhandler = defaulterrorhandler
 
 _G.geterrorhandler = function()
   return errorhandler
@@ -181,22 +255,29 @@ _G.seterrorhandler = function(handler)
   errorhandler = handler
 end
 
-local function callerrorhandler(message)
-  return errorhandler(message)
-end
-
 local function dropstatus(ok, ...)
   if ok then
     return ...
   end
 end
 
+local function securecallfunction(fn, ...)
+  return dropstatus(xpcall(fn, errorhandler, ...))
+end
+
+_G.securecallfunction = securecallfunction
+
 _G.securecall = function(fn, ...)
   if type(fn) == "string" then
     fn = _G[fn]
   end
-  local count, args = select("#", ...), { ... }
-  return dropstatus(xpcall(function() return fn(unpack(args, 1, count)) end, callerrorhandler))
+  return securecallfunction(fn, ...)
+end
+
+_G.secureexecuterange = function(t, fn, ...)
+  for key, value in pairs(t) do
+    securecallfunction(fn, key, value, ...)
+  end
 end
 
 local function posthook(hook, count, args, ...)
@@ -221,10 +302,28 @@ _G.issecurevariable = function()
   return true, nil
 end
 
+_G.issecure = function()
+  return true
+end
+
+_G.forceinsecure = function() end
+
+_G.scrub = function(...)
+  local count, values = select("#", ...), { ... }
+  for i = 1, count do
+    local kind = type(values[i])
+    if kind == "table" or kind == "function" or kind == "userdata" or kind == "thread" then
+      values[i] = nil
+    end
+  end
+  return unpack(values, 1, count)
+end
+
 _G.io = nil
 _G.package = nil
 _G.require = nil
 _G.module = nil
 _G.dofile = nil
 _G.loadfile = nil
+_G.debug = nil
 `;

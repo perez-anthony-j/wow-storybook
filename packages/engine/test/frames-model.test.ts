@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { FrameSystem, WidgetError, fakeTextMeasurer } from "../src/frames/index.ts";
+import { DEFAULT_SCREEN } from "@wow-storybook/contracts";
+import { FrameSystem, ScrollFrame, WidgetError, fakeTextMeasurer, type TextureInfo } from "../src/frames/index.ts";
 
 let system: FrameSystem;
 
@@ -97,6 +98,47 @@ describe("ordering", () => {
     expect(() => child.SetFrameStrata("TOP")).toThrow(WidgetError);
   });
 
+  it("re-levels a child on SetParent unless its level is fixed", () => {
+    const q = system.CreateFrame("Frame", null, system.UIParent);
+    q.SetFrameLevel(20);
+    const child = system.CreateFrame("Frame", null, system.UIParent);
+    const grandchild = system.CreateFrame("Frame", null, child);
+    child.SetFrameLevel(3);
+    expect(grandchild.GetFrameLevel()).toBe(4);
+    child.SetParent(q);
+    expect([child.GetFrameLevel(), grandchild.GetFrameLevel()]).toEqual([21, 22]);
+    const fixed = system.CreateFrame("Frame", null, system.UIParent);
+    fixed.SetFrameLevel(3);
+    fixed.SetFixedFrameLevel(true);
+    expect(fixed.IsFixedFrameLevel()).toBe(true);
+    fixed.SetParent(q);
+    expect(fixed.GetFrameLevel()).toBe(3);
+    q.SetFrameLevel(30);
+    expect([child.GetFrameLevel(), grandchild.GetFrameLevel(), fixed.GetFrameLevel()]).toEqual([31, 32, 3]);
+  });
+
+  it("carries a parent's strata to children unless their strata is fixed", () => {
+    const parent = system.CreateFrame("Frame", null, system.UIParent);
+    const child = system.CreateFrame("Frame", null, parent);
+    const grandchild = system.CreateFrame("Frame", null, child);
+    child.SetFrameStrata("HIGH");
+    expect(grandchild.GetFrameStrata()).toBe("HIGH");
+    parent.SetFrameStrata("LOW");
+    expect([child.GetFrameStrata(), grandchild.GetFrameStrata()]).toEqual(["LOW", "LOW"]);
+    child.SetFrameStrata("DIALOG");
+    child.SetFixedFrameStrata(true);
+    expect(child.IsFixedFrameStrata()).toBe(true);
+    parent.SetFrameStrata("BACKGROUND");
+    expect([parent.GetFrameStrata(), child.GetFrameStrata(), grandchild.GetFrameStrata()]).toEqual(["BACKGROUND", "DIALOG", "DIALOG"]);
+    const other = system.CreateFrame("Frame", null, system.UIParent);
+    other.SetFrameStrata("TOOLTIP");
+    child.SetParent(other);
+    expect(child.GetFrameStrata()).toBe("DIALOG");
+    child.SetFixedFrameStrata(false);
+    child.SetParent(parent);
+    expect([child.GetFrameStrata(), grandchild.GetFrameStrata()]).toEqual(["BACKGROUND", "BACKGROUND"]);
+  });
+
   it("raises a frame above its strata peers", () => {
     const a = system.CreateFrame("Frame", null, system.UIParent);
     const b = system.CreateFrame("Frame", null, system.UIParent);
@@ -160,6 +202,44 @@ describe("textures", () => {
     expect(texture.snapshotNode().texCoords).toEqual([0, 1, 1, 0, 0, 0, 1, 1]);
   });
 
+  it("sizes a texture to its atlas with useAtlasSize when the size is known", () => {
+    const textures: TextureInfo = {
+      textureInfo: (kind, name) => (kind === "atlas" && name === "x" ? { width: 24, height: 12 } : null),
+    };
+    system = new FrameSystem(fakeTextMeasurer, DEFAULT_SCREEN, textures);
+    const texture = system.UIParent.CreateTexture();
+    texture.SetAtlas("x", true);
+    texture.SetPoint("CENTER");
+    expect(texture.GetRect()).toEqual([DEFAULT_SCREEN.width / 2 - 12, 378, 24, 12]);
+    const plain = system.UIParent.CreateTexture();
+    plain.SetAtlas("x");
+    plain.SetPoint("CENTER");
+    expect(plain.GetSize()).toEqual([0, 0]);
+    const unknown = system.UIParent.CreateTexture();
+    unknown.SetSize(5, 6);
+    unknown.SetAtlas("y", true);
+    expect(unknown.GetSize()).toEqual([5, 6]);
+  });
+
+  it("gives an unsized file texture the file's native size on each unanchored axis", () => {
+    const textures: TextureInfo = {
+      textureInfo: (kind, name) => (kind === "file" && name === "Interface\\Icons\\Bolt" ? { width: 64, height: 32 } : null),
+    };
+    system = new FrameSystem(fakeTextMeasurer, DEFAULT_SCREEN, textures);
+    const texture = system.UIParent.CreateTexture();
+    texture.SetTexture("Interface\\Icons\\Bolt");
+    texture.SetPoint("BOTTOMLEFT", 10, 20);
+    expect(texture.GetRect()).toEqual([10, 20, 64, 32]);
+    texture.SetPoint("BOTTOMRIGHT", system.UIParent, "BOTTOMLEFT", 110, 20);
+    expect(texture.GetRect()).toEqual([10, 20, 100, 32]);
+    texture.SetHeight(8);
+    expect(texture.GetRect()).toEqual([10, 20, 100, 8]);
+    const other = system.UIParent.CreateTexture();
+    other.SetTexture("Interface\\Icons\\Other");
+    other.SetPoint("BOTTOMLEFT");
+    expect(other.GetRect()).toEqual([0, 0, 0, 0]);
+  });
+
   it("follows the parent's effective scale", () => {
     const frame = system.CreateFrame("Frame", null, system.UIParent);
     frame.SetScale(2);
@@ -180,10 +260,32 @@ describe("textures", () => {
     expect(line.GetRect()).toBeNull();
     line.SetStartPoint("TOPLEFT", frame);
     line.SetEndPoint("BOTTOMRIGHT", frame, -10, 0);
+    line.SetThickness(0);
     expect(line.GetRect()).toEqual([10, 10, 90, 50]);
     const follower = system.CreateFrame("Frame", null, system.UIParent);
     follower.SetPoint("CENTER", line);
     expect(() => line.SetStartPoint("TOPLEFT", follower)).toThrow(WidgetError);
+  });
+
+  it("widens a horizontal or vertical line's rect by its thickness", () => {
+    const frame = system.CreateFrame("Frame", null, system.UIParent);
+    frame.SetSize(100, 50);
+    frame.SetPoint("BOTTOMLEFT", 10, 10);
+    const line = frame.CreateLine();
+    line.SetThickness(4);
+    line.SetStartPoint("LEFT", frame);
+    line.SetEndPoint("RIGHT", frame);
+    expect(line.GetRect()).toEqual([10, 33, 100, 4]);
+    line.SetEndPoint("BOTTOMLEFT", frame);
+    line.SetStartPoint("TOPLEFT", frame);
+    expect(line.GetRect()).toEqual([8, 10, 4, 50]);
+    line.SetStartPoint("BOTTOMLEFT", frame, 30, 0);
+    line.SetEndPoint("BOTTOMLEFT", frame, 0, 40);
+    expect(line.GetRect()).toEqual([8.4, 8.8, 33.2, 42.4]);
+    frame.SetScale(2);
+    line.SetStartPoint("LEFT", frame);
+    line.SetEndPoint("RIGHT", frame);
+    expect(system.snapshot().nodes.find((node) => node.id === line.id)?.rect).toEqual({ left: 20, bottom: 66, width: 200, height: 8 });
   });
 
   it("snapshots a line's endpoints and thickness", () => {
@@ -197,5 +299,62 @@ describe("textures", () => {
     line.SetThickness(3);
     expect(line.snapshotNode().line).toEqual({ start: { x: 10, y: 60 }, end: { x: 100, y: 10 }, thickness: 3 });
     expect(frame.snapshotNode().line).toBeNull();
+  });
+});
+
+describe("scroll frames", () => {
+  function scrollSetup() {
+    const scroll = system.CreateFrame("ScrollFrame", "Scroll", system.UIParent);
+    if (!(scroll instanceof ScrollFrame)) throw new Error("expected a ScrollFrame");
+    scroll.SetSize(100, 50);
+    scroll.SetPoint("BOTTOMLEFT", 20, 30);
+    const content = system.CreateFrame("Frame", null, system.UIParent);
+    content.SetSize(300, 200);
+    content.SetPoint("CENTER");
+    return { scroll, content };
+  }
+
+  it("places the scroll child at its top-left, offset by the scroll values, whatever its anchors", () => {
+    const { scroll, content } = scrollSetup();
+    scroll.SetScrollChild(content);
+    expect(scroll.GetScrollChild()).toBe(content);
+    expect(content.GetParent()).toBe(scroll);
+    expect(content.GetRect()).toEqual([20, 80 - 200, 300, 200]);
+    scroll.SetVerticalScroll(40);
+    scroll.SetHorizontalScroll(15);
+    expect([scroll.GetHorizontalScroll(), scroll.GetVerticalScroll()]).toEqual([15, 40]);
+    expect(content.GetRect()).toEqual([5, 120 - 200, 300, 200]);
+    scroll.SetPoint("BOTTOMLEFT", 0, 0);
+    scroll.UpdateScrollChildRect();
+    expect(content.GetRect()).toEqual([-15, 90 - 200, 300, 200]);
+  });
+
+  it("reports the scroll range and clips its children", () => {
+    const { scroll, content } = scrollSetup();
+    expect([scroll.GetHorizontalScrollRange(), scroll.GetVerticalScrollRange()]).toEqual([0, 0]);
+    scroll.SetScrollChild(content);
+    expect([scroll.GetHorizontalScrollRange(), scroll.GetVerticalScrollRange()]).toEqual([200, 150]);
+    content.SetSize(40, 20);
+    expect([scroll.GetHorizontalScrollRange(), scroll.GetVerticalScrollRange()]).toEqual([0, 0]);
+    expect(scroll.DoesClipChildren()).toBe(true);
+    expect(scroll.snapshotNode().clipsChildren).toBe(true);
+  });
+
+  it("releases the previous scroll child and refuses a child the scroll frame is anchored to", () => {
+    const { scroll, content } = scrollSetup();
+    scroll.SetScrollChild(content);
+    const next = system.CreateFrame("Frame", null, scroll);
+    next.SetSize(10, 10);
+    scroll.SetScrollChild(next);
+    expect(content.GetRect()).toEqual([DEFAULT_SCREEN.width / 2 - 150, 384 - 100, 300, 200]);
+    expect(next.GetRect()).toEqual([20, 70, 10, 10]);
+    const anchor = system.CreateFrame("Frame", null, system.UIParent);
+    anchor.SetSize(10, 10);
+    anchor.SetPoint("CENTER");
+    scroll.SetPoint("TOPLEFT", anchor);
+    expect(() => scroll.SetScrollChild(anchor)).toThrow(/Cannot anchor to a region dependent on it/);
+    expect(anchor.GetParent()).toBe(system.UIParent);
+    expect(scroll.GetScrollChild()).toBe(next);
+    expect(() => scroll.SetScrollChild(5)).toThrow(new WidgetError("Usage: Scroll:SetScrollChild(child)"));
   });
 });

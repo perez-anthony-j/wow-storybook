@@ -22,6 +22,26 @@ export interface ScreenSize {
   readonly height: number;
 }
 
+/** A texture file or atlas named by `SetTexture` or `SetAtlas`. */
+export type TextureKind = "file" | "atlas";
+
+/** Native size of a texture file or atlas in UI units. */
+export interface TextureSize {
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * Looks up the native size of a texture file (by path or file id) or atlas.
+ * Returns null when the size is not known, and the texture then keeps its
+ * explicit size.
+ */
+export interface TextureInfo {
+  textureInfo(kind: TextureKind, name: string): TextureSize | null;
+}
+
+export const unknownTextureInfo: TextureInfo = { textureInfo: () => null };
+
 /**
  * The screen and every frame on it. Layout is solved lazily. Each change
  * that can move a rectangle bumps `version`, and each region re-solves on its
@@ -30,6 +50,7 @@ export interface ScreenSize {
 export class FrameSystem {
   readonly screen: ScreenSize;
   readonly measurer: TextMeasurer;
+  readonly textures: TextureInfo;
   /** Frames without a parent, in creation order. */
   readonly rootFrames: Frame[] = [];
   readonly UIParent: Frame;
@@ -37,9 +58,10 @@ export class FrameSystem {
   private lastId = 0;
   private readonly names = new Map<string, Region>();
 
-  constructor(measurer: TextMeasurer, screen: ScreenSize = DEFAULT_SCREEN) {
+  constructor(measurer: TextMeasurer, screen: ScreenSize = DEFAULT_SCREEN, textures: TextureInfo = unknownTextureInfo) {
     this.measurer = measurer;
     this.screen = screen;
+    this.textures = textures;
     this.UIParent = new Frame(this, "UIParent", null);
     this.UIParent.SetAllPoints();
   }

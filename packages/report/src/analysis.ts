@@ -8,6 +8,17 @@ export interface LayoutAnalysis {
   unresolved: number[];
 }
 
+interface Candidate {
+  node: FrameNode;
+  rect: Rect;
+  ancestors: Set<number>;
+}
+
+interface Clipper {
+  id: number;
+  rect: Rect;
+}
+
 function intersect(a: Rect, b: Rect): Rect | null {
   const left = Math.max(a.left, b.left);
   const bottom = Math.max(a.bottom, b.bottom);
@@ -31,9 +42,63 @@ function isCandidate(node: FrameNode): boolean {
   return node.mouseEnabled;
 }
 
+function glyphRect(node: FrameNode, rect: Rect): Rect {
+  if (node.objectType !== "FontString" || node.stringWidth === null || node.stringHeight === null) return rect;
+  const width = Math.min(node.stringWidth, rect.width);
+  const height = Math.min(node.stringHeight, rect.height);
+  const slackX = rect.width - width;
+  const slackY = rect.height - height;
+  const justifyH = node.justifyH ?? "CENTER";
+  const justifyV = node.justifyV ?? "MIDDLE";
+  const left = rect.left + (justifyH === "LEFT" ? 0 : justifyH === "RIGHT" ? slackX : slackX / 2);
+  const bottom = rect.bottom + (justifyV === "BOTTOM" ? 0 : justifyV === "TOP" ? slackY : slackY / 2);
+  return { left, bottom, width, height };
+}
+
+function findClipped(snapshot: FrameSnapshot): { clipped: Clipped[]; affected: Map<number, number> } {
+  const byId = new Map(snapshot.nodes.map((node) => [node.id, node]));
+  const screen: Rect = { left: 0, bottom: 0, width: snapshot.screen.width, height: snapshot.screen.height };
+  const entries = new Map<number, Clipped>();
+  const topOf = new Map<number, number>();
+  const affected = new Map<number, number>();
+  const clipped: Clipped[] = [];
+
+  for (const node of snapshot.nodes) {
+    if (!node.visible || node.rect === null) continue;
+    let clipper: Clipper | null = null;
+    for (let a = byId.get(node.parentId ?? -1); a !== undefined && clipper === null; a = byId.get(a.parentId ?? -1)) {
+      if (a.clipsChildren && a.rect !== null) clipper = { id: a.id, rect: a.rect };
+    }
+    const bounds = clipper === null ? screen : clipper.rect;
+    if (isInside(node.rect, bounds)) continue;
+    const entry: Clipped = { node: node.id, clippedBy: clipper === null ? null : clipper.id, visibleRect: intersect(node.rect, bounds) };
+    entries.set(node.id, entry);
+
+    let sameReason: number | null = null;
+    for (let a = byId.get(node.parentId ?? -1); a !== undefined && sameReason === null; a = byId.get(a.parentId ?? -1)) {
+      if (entries.get(a.id)?.clippedBy === entry.clippedBy) sameReason = a.id;
+    }
+    if (sameReason === null) {
+      clipped.push(entry);
+      continue;
+    }
+    const root = topOf.get(sameReason) ?? sameReason;
+    topOf.set(node.id, root);
+    affected.set(root, (affected.get(root) ?? 0) + 1);
+  }
+  return { clipped, affected };
+}
+
+/** Counts, for each reported clipped node, the descendants clipped the same way and left out of the report. */
+export function clippedDescendantCounts(snapshot: FrameSnapshot): Map<number, number> {
+  return findClipped(snapshot).affected;
+}
+
 /**
- * Finds overlapping labels and controls, nodes clipped by an ancestor or the
- * screen, and visible nodes whose anchors do not resolve.
+ * Finds overlapping labels and controls, the topmost clipped node of each
+ * clipped subtree, and visible nodes whose anchors do not resolve while their
+ * parent does. Text is compared by its glyph box, and pairs whose owning
+ * frames sit in different strata are skipped.
  */
 export function analyzeLayout(snapshot: FrameSnapshot): LayoutAnalysis {
   const byId = new Map(snapshot.nodes.map((node) => [node.id, node]));
@@ -44,42 +109,34 @@ export function analyzeLayout(snapshot: FrameSnapshot): LayoutAnalysis {
     return ids;
   };
 
-  const unresolved = snapshot.nodes.filter((node) => node.visible && node.rect === null).map((node) => node.id);
+  const owningStrata = (node: FrameNode): FrameNode["strata"] =>
+    node.strata ?? byId.get(node.parentId ?? -1)?.strata ?? null;
 
-  const candidates = snapshot.nodes.filter((node) => node.visible && node.rect !== null && isCandidate(node));
-  const ancestors = new Map(candidates.map((node) => [node.id, ancestorIds(node)]));
+  const unresolved = snapshot.nodes
+    .filter((node) => node.visible && node.rect === null)
+    .filter((node) => node.parentId === null || byId.get(node.parentId)?.rect !== null)
+    .map((node) => node.id);
+
+  const candidates: Candidate[] = [];
+  for (const node of snapshot.nodes) {
+    if (!node.visible || node.rect === null || !isCandidate(node)) continue;
+    candidates.push({ node, rect: glyphRect(node, node.rect), ancestors: ancestorIds(node) });
+  }
+
   const overlaps: Overlap[] = [];
-  for (let i = 0; i < candidates.length; i++) {
-    for (let j = i + 1; j < candidates.length; j++) {
-      const first = candidates[i]!;
-      const second = candidates[j]!;
-      if (ancestors.get(first.id)!.has(second.id) || ancestors.get(second.id)!.has(first.id)) continue;
-      const intersection = intersect(first.rect!, second.rect!);
+  for (const [i, first] of candidates.entries()) {
+    for (const second of candidates.slice(i + 1)) {
+      if (first.ancestors.has(second.node.id) || second.ancestors.has(first.node.id)) continue;
+      const strataA = owningStrata(first.node);
+      const strataB = owningStrata(second.node);
+      if (strataA !== null && strataB !== null && strataA !== strataB) continue;
+      const intersection = intersect(first.rect, second.rect);
       if (intersection === null || intersection.width * intersection.height <= EPSILON) continue;
-      const [a, b] = first.id < second.id ? [first.id, second.id] : [second.id, first.id];
+      const [a, b] = first.node.id < second.node.id ? [first.node.id, second.node.id] : [second.node.id, first.node.id];
       overlaps.push({ a, b, intersection });
     }
   }
   overlaps.sort((x, y) => x.a - y.a || x.b - y.b);
 
-  const screen: Rect = { left: 0, bottom: 0, width: snapshot.screen.width, height: snapshot.screen.height };
-  const clipped: Clipped[] = [];
-  for (const node of snapshot.nodes) {
-    if (!node.visible || node.rect === null) continue;
-    let clipper: FrameNode | undefined;
-    for (let id = node.parentId; id !== null && clipper === undefined; ) {
-      const ancestor = byId.get(id)!;
-      if (ancestor.clipsChildren && ancestor.rect !== null) clipper = ancestor;
-      id = ancestor.parentId;
-    }
-    if (clipper !== undefined) {
-      if (!isInside(node.rect, clipper.rect!)) {
-        clipped.push({ node: node.id, clippedBy: clipper.id, visibleRect: intersect(node.rect, clipper.rect!) });
-      }
-    } else if (!isInside(node.rect, screen)) {
-      clipped.push({ node: node.id, clippedBy: null, visibleRect: intersect(node.rect, screen) });
-    }
-  }
-
-  return { overlaps, clipped, unresolved };
+  return { overlaps, clipped: findClipped(snapshot).clipped, unresolved };
 }

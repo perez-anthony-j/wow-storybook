@@ -1,1 +1,1 @@
-export { createLuaRuntime } from "./runtime.ts";
+export { createLuaRuntime, type LuaError, type WowLuaRuntime } from "./runtime.ts";

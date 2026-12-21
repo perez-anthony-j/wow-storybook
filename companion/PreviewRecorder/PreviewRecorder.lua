@@ -1,5 +1,5 @@
 local addonName = ...
-local issecret = issecretvalue or function() return false end
+local issecret = issecretvalue
 local getBuildInfo = GetBuildInfo
 local frameEnumerator = EnumerateFrames
 local db
@@ -79,25 +79,27 @@ local function record(object, path, frames, visited)
     end
 end
 
-local function hasNamedAncestor(frame)
+local function matchesAddon(name, addon)
+    if name:sub(1, #addon):lower() ~= addon:lower() then return false end
+    return #name == #addon or not name:sub(#addon + 1, #addon + 1):match("%l")
+end
+
+local function hasMatchingAncestor(frame, addon)
     local ok, parent = safeCall(frame, "GetParent")
-    local depth = 0
-    while ok and parent and depth < 200 do
-        if parent ~= UIParent and parent ~= WorldFrame and globalPath(parent) then return true end
+    while ok and parent do
+        local name = globalPath(parent)
+        if name and matchesAddon(name, addon) then return true end
         ok, parent = safeCall(parent, "GetParent")
-        depth = depth + 1
     end
     return false
 end
 
 local function discoverRoots(addon)
     local roots = {}
-    if type(frameEnumerator) ~= "function" then return roots end
-    local prefix = addon:lower()
     local frame = frameEnumerator()
     while frame do
         local name = globalPath(frame)
-        if name and name:lower():sub(1, #prefix) == prefix and not hasNamedAncestor(frame) then
+        if name and matchesAddon(name, addon) and not hasMatchingAncestor(frame, addon) then
             roots[#roots + 1] = frame
         end
         frame = frameEnumerator(frame)
@@ -141,7 +143,7 @@ local function recordAddon(addon, story, rootNames)
     }
     db.recordings[addon] = db.recordings[addon] or {}
     db.recordings[addon][story] = result
-    say(("recorded %d frames for %s / %s. Written to disk on /reload or logout."):format(#frames, addon, story))
+    say(("recorded %d frames for %s / %s at screen %.0fx%.0f, UI scale %.3f. Written to disk on /reload or logout."):format(#frames, addon, story, result.screen.width, result.screen.height, result.uiScale))
 end
 
 local function listRecordings()
@@ -185,5 +187,4 @@ loader:SetScript("OnEvent", function(self, event, loadedName)
 end)
 
 SLASH_PREVIEWRECORD1 = "/previewrecord"
-SLASH_PREVIEWRECORD2 = "/prec"
 SlashCmdList.PREVIEWRECORD = dispatch

@@ -34,7 +34,12 @@ const SIMPLE_ESCAPES: Record<string, string> = {
   "\n": "\n",
 };
 
+const LONG_BRACKET_OPEN = /\[(=*)\[/y;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
 const NUMBER_PATTERN = /-?(?:0[xX][0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/y;
+const DECIMAL_ESCAPE = /\d{1,3}/y;
 const IDENTIFIER_PATTERN = /[A-Za-z_][A-Za-z0-9_]*/y;
 
 /**
@@ -45,7 +50,7 @@ export function parseSavedVariables(source: string): Record<string, LuaPlain> {
   let pos = 0;
   let line = 1;
 
-  const fail = (message: string): never => {
+  const fail: (message: string) => never = (message) => {
     throw new SavedVariablesParseError(message, line);
   };
 
@@ -62,7 +67,10 @@ export function parseSavedVariables(source: string): Record<string, LuaPlain> {
       if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
         advance(1);
       } else if (ch === "-" && source[pos + 1] === "-") {
-        while (pos < source.length && source[pos] !== "\n") pos++;
+        advance(2);
+        if (readLongBracket("comment") === null) {
+          while (pos < source.length && source[pos] !== "\n") pos++;
+        }
       } else {
         return;
       }
@@ -85,6 +93,18 @@ export function parseSavedVariables(source: string): Record<string, LuaPlain> {
     return match === null ? null : match[0];
   };
 
+  const readLongBracket = (what: string): string | null => {
+    const open = matchSticky(LONG_BRACKET_OPEN);
+    if (open === null) return null;
+    const close = `]${"=".repeat(open.length - 2)}]`;
+    advance(open.length);
+    const end = source.indexOf(close, pos);
+    if (end === -1) return fail(`unterminated long ${what}`);
+    const text = source.slice(pos, end);
+    advance(end + close.length - pos);
+    return text.replace(/^\r?\n/, "");
+  };
+
   const readIdentifier = (): string | null => {
     skipTrivia();
     const text = matchSticky(IDENTIFIER_PATTERN);
@@ -95,34 +115,40 @@ export function parseSavedVariables(source: string): Record<string, LuaPlain> {
   const readString = (): string => {
     const quote = source[pos];
     advance(1);
-    let out = "";
+    const bytes: number[] = [];
     for (;;) {
       const ch = source[pos];
       if (ch === undefined || ch === "\n") return fail("unterminated string");
       if (ch === quote) {
         advance(1);
-        return out;
+        return decoder.decode(Uint8Array.from(bytes));
       }
       if (ch !== "\\") {
-        out += ch;
-        advance(1);
+        const codePoint = source.codePointAt(pos) ?? 0;
+        const char = String.fromCodePoint(codePoint);
+        bytes.push(...encoder.encode(char));
+        advance(char.length);
         continue;
       }
       advance(1);
       const esc = source[pos];
       if (esc === undefined) return fail("unterminated string");
+      if (esc === "\r") {
+        advance(source[pos + 1] === "\n" ? 2 : 1);
+        bytes.push(10);
+        continue;
+      }
       const simple = SIMPLE_ESCAPES[esc];
       if (simple !== undefined) {
-        out += simple;
+        bytes.push(simple.charCodeAt(0));
         advance(1);
         continue;
       }
-      const digits = /\d{1,3}/y;
-      const decimal = matchSticky(digits);
+      const decimal = matchSticky(DECIMAL_ESCAPE);
       if (decimal === null) return fail(`invalid escape "\\${esc}"`);
       const code = Number(decimal);
       if (code > 255) return fail("decimal escape too large");
-      out += String.fromCharCode(code);
+      bytes.push(code);
       advance(decimal.length);
     }
   };
@@ -150,7 +176,7 @@ export function parseSavedVariables(source: string): Record<string, LuaPlain> {
         break;
       }
       if (ch === "") return fail("unterminated table");
-      if (ch === "[") {
+      if (ch === "[" && source[pos + 1] !== "[" && source[pos + 1] !== "=") {
         advance(1);
         const key = readValue();
         expect("]");
@@ -184,6 +210,7 @@ export function parseSavedVariables(source: string): Record<string, LuaPlain> {
     const ch = peek();
     if (ch === "{") return readTable();
     if (ch === '"' || ch === "'") return readString();
+    if (ch === "[") return readLongBracket("string") ?? fail('unexpected "["');
     if (ch === "-" || ch === "." || (ch >= "0" && ch <= "9")) return readNumber();
     const word = readIdentifier();
     if (word === "true") return true;
@@ -198,7 +225,7 @@ export function parseSavedVariables(source: string): Record<string, LuaPlain> {
     const name = readIdentifier();
     if (name === null) fail(`unexpected "${peek()}"`);
     expect("=");
-    globals[name ?? ""] = readValue();
+    globals[name] = readValue();
   }
 }
 

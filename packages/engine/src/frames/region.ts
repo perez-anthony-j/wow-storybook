@@ -9,7 +9,7 @@ import {
 import { checkEnum, checkNumber, luaTruthy, optionalNumber, optionalString } from "./args.ts";
 import { WidgetError } from "./errors.ts";
 import type { Frame } from "./frame.ts";
-import type { FrameSystem } from "./system.ts";
+import type { FrameSystem, TextureSize } from "./system.ts";
 import { layoutText, type FontSpec, type TextLayout } from "./text.ts";
 
 /** One stored `SetPoint`. `relativeTo` null means the screen. */
@@ -73,6 +73,21 @@ interface AxisEntry {
 interface Span {
   readonly start: number;
   readonly size: number;
+}
+
+/**
+ * Picks which of two anchors pinning the same edge of an axis decides it.
+ * The anchor set first is kept; this has not been checked against the client.
+ */
+function sharedEdgeWinner(earlier: AxisEntry, _later: AxisEntry): AxisEntry {
+  return earlier;
+}
+
+function edgeEntry(entries: readonly AxisEntry[], first: AxisEntry, beyond: (factor: number, kept: number) => boolean): AxisEntry {
+  return entries.reduce((kept, entry) => {
+    if (entry.factor === kept.factor) return sharedEdgeWinner(kept, entry);
+    return beyond(entry.factor, kept.factor) ? entry : kept;
+  }, first);
 }
 
 function solveAxis(lo: AxisEntry, hi: AxisEntry, intrinsic: () => number): Span {
@@ -216,8 +231,8 @@ export abstract class Region {
     if (rest.length > 0 && typeof rest[0] !== "number") {
       relativeTo = this.resolveRelative(rest[0], "SetPoint");
       rest = rest.slice(1);
-      if (typeof rest[0] === "string") {
-        relativePoint = this.checkPoint(rest[0], "SetPoint");
+      if (rest.length > 0 && typeof rest[0] !== "number") {
+        if (rest[0] !== undefined && rest[0] !== null) relativePoint = this.checkPoint(rest[0], "SetPoint");
         rest = rest.slice(1);
       }
     }
@@ -414,20 +429,21 @@ export abstract class Region {
   }
 
   protected solve(): ScreenRect | null {
-    const [first, ...rest] = this.anchors;
-    if (first === undefined) return null;
     const scale = this.GetEffectiveScale();
-    const initial = this.anchorEntries(first, scale);
-    if (initial === null) return null;
-    let [xLo, xHi, yLo, yHi] = [initial.x, initial.x, initial.y, initial.y];
-    for (const anchor of rest) {
+    const xs: AxisEntry[] = [];
+    const ys: AxisEntry[] = [];
+    for (const anchor of this.anchors) {
       const entries = this.anchorEntries(anchor, scale);
       if (entries === null) return null;
-      if (entries.x.factor < xLo.factor) xLo = entries.x;
-      if (entries.x.factor > xHi.factor) xHi = entries.x;
-      if (entries.y.factor < yLo.factor) yLo = entries.y;
-      if (entries.y.factor > yHi.factor) yHi = entries.y;
+      xs.push(entries.x);
+      ys.push(entries.y);
     }
+    const [x, y] = [xs[0], ys[0]];
+    if (x === undefined || y === undefined) return null;
+    const below = (factor: number, kept: number) => factor < kept;
+    const above = (factor: number, kept: number) => factor > kept;
+    const [xLo, xHi] = [edgeEntry(xs, x, below), edgeEntry(xs, x, above)];
+    const [yLo, yHi] = [edgeEntry(ys, y, below), edgeEntry(ys, y, above)];
     const horizontal = solveAxis(xLo, xHi, () => this.intrinsicWidth() * scale);
     const vertical = solveAxis(yLo, yHi, () => this.intrinsicHeight(horizontal.size / scale) * scale);
     return { left: horizontal.start, bottom: vertical.start, width: horizontal.size, height: vertical.size };
@@ -461,7 +477,11 @@ export abstract class Region {
       mouseEnabled: false,
       text: null,
       textColor: null,
+      font: null,
       fontHeight: null,
+      fontFlags: null,
+      stringWidth: null,
+      stringHeight: null,
       justifyH: null,
       justifyV: null,
       texture: null,
@@ -542,17 +562,25 @@ export abstract class TextureBase extends LayeredRegion {
     this.file = file ?? null;
     this.atlas = null;
     this.color = null;
+    this.system.invalidate();
   }
 
   GetTexture(): string | number | null {
     return this.file;
   }
 
-  SetAtlas(atlas: unknown): void {
-    if (typeof atlas !== "string") throw new WidgetError(`Usage: ${this.label()}:SetAtlas(atlas)`);
+  /** With `useAtlasSize` true and the atlas size known, the texture is resized to it. */
+  SetAtlas(atlas: unknown, useAtlasSize?: unknown): void {
+    if (typeof atlas !== "string") throw new WidgetError(`Usage: ${this.label()}:SetAtlas(atlas [, useAtlasSize])`);
     this.atlas = atlas;
     this.file = null;
     this.color = null;
+    const size = luaTruthy(useAtlasSize) ? this.system.textures.textureInfo("atlas", atlas) : null;
+    if (size !== null) {
+      this.explicitWidth = size.width;
+      this.explicitHeight = size.height;
+    }
+    this.system.invalidate();
   }
 
   GetAtlas(): string | null {
@@ -563,6 +591,7 @@ export abstract class TextureBase extends LayeredRegion {
     this.color = checkColor(args, `Usage: ${this.label()}:SetColorTexture(r, g, b [, a])`);
     this.file = null;
     this.atlas = null;
+    this.system.invalidate();
   }
 
   /** `(left, right, top, bottom)` or the eight corner coordinates `ULx, ULy, LLx, LLy, URx, URy, LRx, LRy`. */
@@ -579,6 +608,18 @@ export abstract class TextureBase extends LayeredRegion {
 
   GetTexCoord(): TexCoords {
     return [...this.texCoords];
+  }
+
+  private fileSize(): TextureSize | null {
+    return this.file === null ? null : this.system.textures.textureInfo("file", String(this.file));
+  }
+
+  protected override intrinsicWidth(): number {
+    return this.explicitWidth > 0 ? this.explicitWidth : (this.fileSize()?.width ?? this.explicitWidth);
+  }
+
+  protected override intrinsicHeight(_width: number): number {
+    return this.explicitHeight > 0 ? this.explicitHeight : (this.fileSize()?.height ?? this.explicitHeight);
   }
 
   override snapshotNode(): FrameNode {
@@ -613,7 +654,10 @@ interface Endpoint {
 
 export type EndpointResult = [relativePoint: AnchorPoint, relativeTo: Region | null, x: number, y: number];
 
-/** A line between two anchored endpoints; its rect is their bounding box. */
+/**
+ * A line between two anchored endpoints. Its rect is the bounding box of the
+ * endpoints widened by half the thickness on each side, across the line.
+ */
 export class Line extends TextureBase {
   private start: Endpoint | null = null;
   private end: Endpoint | null = null;
@@ -656,6 +700,7 @@ export class Line extends TextureBase {
 
   SetThickness(thickness: unknown): void {
     this.thickness = checkNumber(thickness, `Usage: ${this.label()}:SetThickness(thickness)`);
+    this.system.invalidate();
   }
 
   GetThickness(): number {
@@ -692,11 +737,16 @@ export class Line extends TextureBase {
     const a = this.endpointPosition(this.start, scale);
     const b = this.endpointPosition(this.end, scale);
     if (a === null || b === null) return null;
+    const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+    const length = Math.hypot(dx, dy);
+    const half = (this.thickness * scale) / 2;
+    const padX = length === 0 ? 0 : (half * Math.abs(dy)) / length;
+    const padY = length === 0 ? 0 : (half * Math.abs(dx)) / length;
     return {
-      left: Math.min(a[0], b[0]),
-      bottom: Math.min(a[1], b[1]),
-      width: Math.abs(a[0] - b[0]),
-      height: Math.abs(a[1] - b[1]),
+      left: Math.min(a[0], b[0]) - padX,
+      bottom: Math.min(a[1], b[1]) - padY,
+      width: Math.abs(dx) + 2 * padX,
+      height: Math.abs(dy) + 2 * padY,
     };
   }
 }
@@ -843,7 +893,11 @@ export class FontString extends LayeredRegion {
       ...super.snapshotNode(),
       text: this.text,
       textColor: { ...this.textColor },
+      font: this.font?.path ?? null,
       fontHeight: this.font?.height ?? null,
+      fontFlags: this.font?.flags ?? null,
+      stringWidth: this.GetStringWidth() * this.GetEffectiveScale(),
+      stringHeight: this.GetStringHeight() * this.GetEffectiveScale(),
       justifyH: this.justifyH,
       justifyV: this.justifyV,
     };
