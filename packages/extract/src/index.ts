@@ -1,4 +1,4 @@
-export { extractClientData, API_DOCS_FILE, API_NAMES_FILE, GLOBAL_STRINGS_FILE, UI_COLORS_FILE } from "./extract.ts";
+export { extractClientData, API_NAMES_FILE } from "./extract.ts";
 export type { ExtractOptions, ProgressEvent } from "./extract.ts";
 export { readManifest } from "./manifest.ts";
 export type { Manifest } from "./manifest.ts";

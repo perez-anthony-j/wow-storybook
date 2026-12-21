@@ -1,11 +1,23 @@
-import { ApiDocsSchema, CLIENT_ADDONS_DIRECTORY, type AddonFiles, type ApiDocs, type LuaRuntime, type PreviewResult } from "@wow-storybook/contracts";
+import {
+  API_DOCS_FILE,
+  ApiDocsSchema,
+  CLIENT_ADDONS_DIRECTORY,
+  GLOBAL_STRINGS_FILE,
+  GlobalStringsSchema,
+  UI_COLORS_FILE,
+  UiColorsSchema,
+  type AddonFiles,
+  type ApiDocs,
+  type GlobalStrings,
+  type LuaRuntime,
+  type PreviewResult,
+  type UiColor,
+} from "@wow-storybook/contracts";
 import { CLIENT_FONT_FILES, createDomTextMeasurer, defaultFontFamilyFor, loadFontFaces } from "./fonts.ts";
 import { clientLoadOrder, type TextMeasurer } from "@wow-storybook/engine";
 import { paintSnapshot } from "./paint.ts";
 import type { PaintOptions } from "./paint.ts";
 import { loadTextures } from "./textures.ts";
-
-const API_DOCS_FILE = "api-docs.json";
 
 export interface RunPreviewOptions {
   lua: LuaRuntime;
@@ -15,6 +27,8 @@ export interface RunPreviewOptions {
   story: string | null;
   screen?: { width: number; height: number };
   apiDocs?: ApiDocs;
+  globalStrings?: GlobalStrings;
+  uiColors?: readonly UiColor[];
 }
 
 export type RunPreview = (options: RunPreviewOptions) => Promise<PreviewResult>;
@@ -83,9 +97,9 @@ async function withClientCode(files: AddonFiles, origin: string, token: string):
   };
 }
 
-async function fetchApiDocs(origin: string, token: string): Promise<ApiDocs | null> {
-  const response = await fetch(`${origin}/client/${API_DOCS_FILE}?token=${token}`);
-  return response.ok ? ApiDocsSchema.parse(await response.json()) : null;
+async function fetchClientTable<T>(origin: string, token: string, file: string, schema: { parse(value: unknown): T }): Promise<T | null> {
+  const response = await fetch(`${origin}/client/${file}?token=${token}`);
+  return response.ok ? schema.parse(await response.json()) : null;
 }
 
 /**
@@ -104,7 +118,12 @@ export async function startPreviewPage(dependencies: PageDependencies, container
       CLIENT_FONT_FILES.map(([family, file]) => ({ family, url: `${window.location.origin}/client/Fonts/${file}?token=${token}` })),
     );
     const { origin } = window.location;
-    const [files, apiDocs] = await Promise.all([withClientCode(createHttpAddonFiles(origin, token), origin, token), fetchApiDocs(origin, token)]);
+    const [files, apiDocs, globalStrings, uiColors] = await Promise.all([
+      withClientCode(createHttpAddonFiles(origin, token), origin, token),
+      fetchClientTable(origin, token, API_DOCS_FILE, ApiDocsSchema),
+      fetchClientTable(origin, token, GLOBAL_STRINGS_FILE, GlobalStringsSchema),
+      fetchClientTable(origin, token, UI_COLORS_FILE, UiColorsSchema),
+    ]);
     const result = await dependencies.runPreview({
       lua: await dependencies.createLua(),
       files,
@@ -112,6 +131,8 @@ export async function startPreviewPage(dependencies: PageDependencies, container
       addon,
       story: query.get("story"),
       ...(apiDocs === null ? {} : { apiDocs }),
+      ...(globalStrings === null ? {} : { globalStrings }),
+      ...(uiColors === null ? {} : { uiColors }),
     });
     const textures = await loadTextures(result.snapshot, files, origin, token);
     paintSnapshot(result.snapshot, container, { resolveTexture: (name) => textures.get(name) ?? null, ...dependencies.paint });

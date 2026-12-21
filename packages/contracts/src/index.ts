@@ -338,3 +338,4 @@ export const PreviewResultSchema = z.object({
 });
 export type PreviewResult = z.infer<typeof PreviewResultSchema>;
 export * from "./apiDocs.ts";
+export * from "./clientTables.ts";

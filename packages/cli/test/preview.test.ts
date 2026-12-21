@@ -298,4 +298,27 @@ describe("preview command", () => {
     expect(lines).toContain("  RealPanel Frame 100,50 300x200");
     expect(lines).toContain("    RealInner Frame 110,60 280x180");
   }, 120_000);
+
+  it("gives the addon the global strings and UI colours found in the client data", async () => {
+    const addonDir = join(addonsRoot, "Tables");
+    const clientData = join(workDir, "client-tables");
+    await mkdir(addonDir, { recursive: true });
+    await mkdir(clientData, { recursive: true });
+    await writeFile(join(clientData, "global-strings.json"), JSON.stringify({ TABLES_TEST_LABEL: "twelve chars" }));
+    await writeFile(join(clientData, "ui-colors.json"), JSON.stringify([{ baseTag: "TABLES_TEST_COLOR", color: { r: 0.5, g: 0, b: 0, a: 1 } }]));
+    await writeFile(join(addonDir, "Tables.toc"), "## Interface: 16001\n## Title: Tables\nTables.lua\n");
+    await writeFile(
+      join(addonDir, "Tables.lua"),
+      [
+        'local panel = CreateFrame("Frame", "TablesPanel", UIParent)',
+        "local first = C_UIColor.GetColors()[1]",
+        "panel:SetSize(#TABLES_TEST_LABEL, first.color.r * 100 + #first.baseTag)",
+        'panel:SetPoint("BOTTOMLEFT", 0, 0)',
+        "",
+      ].join("\n"),
+    );
+    const result = await runPreviewCommand({ addonDir, out: join(workDir, "tables.png"), clientData });
+    expect(result.report.errors).toEqual([]);
+    expect(result.text.split("\n")).toContain("  TablesPanel Frame 0,0 12x67");
+  }, 120_000);
 });

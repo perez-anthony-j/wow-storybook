@@ -1,4 +1,5 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { API_DOCS_FILE, GLOBAL_STRINGS_FILE, UI_COLORS_FILE } from "@wow-storybook/contracts";
 import { dirname, join } from "node:path";
 import { parseApiDocs } from "./api-docs.ts";
 import { parseApiDocumentation } from "./api-names.ts";
@@ -27,9 +28,6 @@ export interface ProgressEvent {
 }
 
 export const API_NAMES_FILE = "api-names.json";
-export const API_DOCS_FILE = "api-docs.json";
-export const GLOBAL_STRINGS_FILE = "global-strings.json";
-export const UI_COLORS_FILE = "ui-colors.json";
 
 const API_DOC_SOURCE = /^interface\/addons\/blizzard_apidocumentation(generated)?\/.+\.lua$/;
 const API_DOC_TABLES = /^interface\/addons\/blizzard_apidocumentationgenerated\/.+\.lua$/;
