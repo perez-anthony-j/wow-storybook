@@ -1,6 +1,7 @@
 import {
   ADDON_FAKES_DIRECTORY,
   DEFAULT_SCREEN,
+  SHIPPED_FAKES_DIRECTORY,
   STORY_DIRECTORY,
   STORY_FILE_SUFFIX,
   type AddonFiles,
@@ -18,13 +19,6 @@ import { XmlLoader } from "../binding/xml.ts";
 import { FrameSystem, type ScreenSize, type TextMeasurer } from "../frames/index.ts";
 import { planXmlLoad, type LoadPlan } from "../xml/index.ts";
 import { AddonDirectory, parseToc, tocList, type Toc } from "./toc.ts";
-
-/**
- * Directory of the files the tool ships as fakes, as `AddonFiles` paths.
- * Every `.lua` file under it runs before the addon's own fakes, in path
- * order. Whoever implements `AddonFiles` decides what lives there.
- */
-export const SHIPPED_FAKES_DIRECTORY = "__fakes__";
 
 /** Length of the client frame `runPreview` runs after the story, in seconds. */
 export const FIRST_FRAME_SECONDS = 0.02;

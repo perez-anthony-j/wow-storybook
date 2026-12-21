@@ -2,7 +2,6 @@ export { FrameSystem, fakeTextMeasurer, type FontSpec, type ScreenSize, type Tex
 export { createLuaRuntime, type LuaError, type WowLuaRuntime } from "./lua/index.ts";
 export {
   FIRST_FRAME_SECONDS,
-  SHIPPED_FAKES_DIRECTORY,
   runPreview,
   startPreview,
   type ClientBuild,
