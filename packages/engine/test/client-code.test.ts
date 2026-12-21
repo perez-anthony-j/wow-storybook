@@ -32,6 +32,19 @@ function preview(files: Record<string, string>, story: string | null = null) {
 }
 
 describe("client code", () => {
+  it("loads the shipped stand-ins for the client's FrameXML after the other shipped fakes, and only when there is no client code", async () => {
+    const shipped = {
+      [`${SHIPPED_FAKES_DIRECTORY}/Zeta.lua`]: "print('c api fake')",
+      [`${SHIPPED_FAKES_DIRECTORY}/FrameXML/Alpha.lua`]: "print('stand-in')",
+      "MyAddon/MyAddon.toc": "Core.lua",
+      "MyAddon/Core.lua": "",
+    };
+    expect((await preview(shipped)).printed).toEqual(["c api fake", "stand-in"]);
+    lua.close();
+    lua = await createLuaRuntime();
+    expect((await preview({ ...shipped, ...client({ "root.lua": "print('client')" }) })).printed).toEqual(["c api fake", "client"]);
+  });
+
   it("loads after the shipped fakes and before the addon's fakes, dependencies first, with each addon's name and namespace", async () => {
     const session = await preview({
       [`${SHIPPED_FAKES_DIRECTORY}/Fake.lua`]: "print('shipped fake')",
@@ -58,7 +71,7 @@ describe("client code", () => {
     expect(result.notModelled).toEqual([]);
   });
 
-  it("files a later error raised only by client code under the client, and one passing through addon code under the addon", async () => {
+  it("files an error whose innermost location is a client file under the client, also when addon code called it, with the addon's caller in its stack", async () => {
     const result = (
       await preview({
         ...client({
@@ -69,12 +82,42 @@ describe("client code", () => {
             "function ClientHelper(value) return value.field end",
           ].join("\n"),
         }),
-        "MyAddon/MyAddon.toc": "Core.lua",
+        "MyAddon/MyAddon.toc": "Core.lua\nOwn.lua",
         "MyAddon/Core.lua": "ClientHelper(nil)",
+        "MyAddon/Own.lua": "local broken = nil\nprint(broken.field)",
       })
     ).result();
-    expect(result.errors.map((error) => [error.file, error.phase])).toEqual([[`${rootFolder}/events.lua`, "load"]]);
-    expect(result.client?.errors.map((error) => [error.message, error.phase])).toEqual([[`${rootFolder}/events.lua:3: client handler broke`, "event"]]);
+    expect(result.errors.map((error) => [error.file, error.line])).toEqual([["MyAddon/Own.lua", 2]]);
+    expect(result.client?.errors.map((error) => [error.file, error.line, error.phase])).toEqual([
+      [`${rootFolder}/events.lua`, 4, "load"],
+      [`${rootFolder}/events.lua`, 3, "event"],
+    ]);
+    expect(result.client?.errors[0]?.stack).toContain("MyAddon/Core.lua:1:");
+  });
+
+  it("files what goes wrong building a CreateFrame from client templates only under the client, at the addon's calling line", async () => {
+    const result = (
+      await preview({
+        ...client({
+          "templates.xml": [
+            "<Ui>",
+            '  <Frame name="ClientTemplate" mixin="MissingClientMixin" virtual="true">',
+            "    <Scripts><OnLoad>error('client template broke')</OnLoad></Scripts>",
+            "  </Frame>",
+            "</Ui>",
+          ].join("\n"),
+        }),
+        "MyAddon/MyAddon.toc": "Templates.xml\nCore.lua",
+        "MyAddon/Templates.xml": '<Ui><Frame name="AddonTemplate" virtual="true"/></Ui>',
+        "MyAddon/Core.lua": "CreateFrame('Frame', nil, UIParent, 'ClientTemplate')\nCreateFrame('Frame', nil, UIParent, 'ClientTemplate, AddonTemplate')",
+      })
+    ).result();
+    expect(result.client?.errors.map((error) => error.message)).toEqual([
+      'MyAddon/Core.lua:1: <Frame> mixin "MissingClientMixin" is not a table',
+      `${rootFolder}/templates.xml:3: client template broke`,
+      `${rootFolder}/templates.xml:3: client template broke`,
+    ]);
+    expect(result.errors.map((error) => error.message)).toEqual(['MyAddon/Core.lua:2: <Frame> mixin "MissingClientMixin" is not a table']);
   });
 
   it("fires ADDON_LOADED after each client addon and reports the client addons as loaded", async () => {

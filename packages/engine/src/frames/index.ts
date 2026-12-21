@@ -4,6 +4,7 @@ export { UnknownFrameTypeError, WidgetError } from "./errors.ts";
 export { Font } from "./fontobject.ts";
 export { GameTooltip } from "./tooltip.ts";
 export { Button, CheckButton } from "./button.ts";
+export { Cooldown } from "./cooldown.ts";
 export { EditBox } from "./editbox.ts";
 export { Frame } from "./frame.ts";
 export { InputController } from "./input.ts";

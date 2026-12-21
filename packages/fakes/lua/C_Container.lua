@@ -1,8 +1,7 @@
---- Bags: a 16-slot backpack with every slot empty and no other bags.
+--- Bags: a 16-slot backpack with every slot empty and no other bags, and
+--- the client's inventory constants: four bag slots and one reagent bag slot.
 
-BACKPACK_CONTAINER = 0
-NUM_BAG_SLOTS = 4
-NUM_TOTAL_EQUIPPED_BAG_SLOTS = 5
+Constants = { InventoryConstants = { NumBagSlots = 4, NumReagentBagSlots = 1 } }
 
 C_Container = {}
 

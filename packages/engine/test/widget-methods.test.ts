@@ -256,6 +256,18 @@ describe("IsForbidden", () => {
     ]);
     expect(session.printed).toEqual(["false false false false false", "false false false"]);
   });
+
+  it("is true once SetForbidden marks a frame or region", async () => {
+    const session = await run([
+      "local f = CreateFrame('Frame')",
+      "local t = f:CreateTexture()",
+      "f:SetForbidden()",
+      "t:SetForbidden()",
+      "print(f:IsForbidden(), t:IsForbidden(), CreateFrame('Frame'):IsForbidden())",
+    ]);
+    expect(session.printed).toEqual(["true true false"]);
+    expect(session.result().errors).toEqual([]);
+  });
 });
 
 function loadXml(xml: string) {
@@ -653,5 +665,71 @@ describe("Mouse registrations and focus", () => {
     expect(lua.run("return Focus:IsMouseMotionFocus()", "=f").values).toEqual([false]);
     session.frames.input.pointerMove(10, 10);
     expect(lua.run("return Focus:IsMouseMotionFocus()", "=f").values).toEqual([true]);
+  });
+});
+
+describe("Client calling conventions", () => {
+  it("clears the atlas when SetAtlas is given nil and takes boolean wrap modes in SetTexture", async () => {
+    const session = await run([
+      "local t = UIParent:CreateTexture()",
+      "t:SetAtlas('checkmark')",
+      "t:SetAtlas(nil)",
+      "print(t:GetAtlas(), pcall(t.SetAtlas, t, 5))",
+      "t:SetTexture('Interface/Tile', true, false)",
+      "print(t:GetTexture())",
+    ]);
+    expect(session.printed[0]).toMatch(/^nil false .*SetAtlas/);
+    expect(session.printed[1]).toBe("Interface/Tile");
+    expect(session.result().errors).toEqual([]);
+  });
+
+  it("hands out the shared metatables of frames and buttons", async () => {
+    const session = await run([
+      "local frames, buttons = GetFrameMetatable(), GetButtonMetatable()",
+      "print(getmetatable(CreateFrame('Frame')) == frames, getmetatable(CreateFrame('Button')) == buttons, type(frames.__index.SetPoint), type(buttons.__index.SetText), frames.__index.SetText)",
+    ]);
+    expect(session.printed).toEqual(["true true function function nil"]);
+  });
+
+  it("tells widgets and frames apart from other values with C_Widget", async () => {
+    const session = await run([
+      "local f = CreateFrame('Frame')",
+      "local t = f:CreateTexture()",
+      "print(C_Widget.IsWidget(f), C_Widget.IsWidget(t), C_Widget.IsWidget(CreateFont('Plain')), C_Widget.IsWidget({}), C_Widget.IsWidget(nil))",
+      "print(C_Widget.IsFrameWidget(f), C_Widget.IsFrameWidget(t), C_Widget.IsFrameWidget('UIParent'))",
+    ]);
+    expect(session.printed).toEqual(["true true true false false", "true false false"]);
+  });
+
+  it("lets frames hold gamepad scripts", async () => {
+    const session = await run([
+      "local f = CreateFrame('Frame')",
+      "local held = true",
+      "for _, script in ipairs({ 'OnGamePadButtonDown', 'OnGamePadButtonUp', 'OnGamePadStick' }) do f:SetScript(script, print) held = held and f:HasScript(script) end",
+      "print(held, f:GetScript('OnGamePadStick') == print)",
+    ]);
+    expect(session.printed).toEqual(["true true"]);
+    expect(session.result().errors).toEqual([]);
+  });
+});
+
+describe("Cooldown", () => {
+  it("is a frame that keeps its cooldown times in milliseconds and its drawing settings", async () => {
+    const session = await run([
+      "local c = CreateFrame('Cooldown', 'Cd', UIParent)",
+      "print(c:GetObjectType(), c:IsObjectType('Frame'), c:GetCooldownTimes())",
+      "c:SetCooldown(10, 5)",
+      "print(c:GetCooldownTimes())",
+      "print(c:GetCooldownDuration())",
+      "c:Clear()",
+      "print(c:GetCooldownTimes())",
+      "c:SetDrawEdge(true) c:SetDrawSwipe(false) c:SetDrawBling(false) c:SetHideCountdownNumbers(true) c:SetReverse(true)",
+      "print(c:GetDrawEdge(), c:GetDrawSwipe(), c:GetDrawBling(), c:GetHideCountdownNumbers(), c:GetReverse())",
+      "c:Pause() print(c:IsPaused()) c:Resume() print(c:IsPaused())",
+      "c:SetSwipeColor(0, 0, 0, 0.5) c:SetSwipeTexture('Interface/Swipe') c:SetEdgeTexture('Interface/Edge') c:SetBlingTexture('Interface/Bling') c:SetUseCircularEdge(true) c:SetEdgeScale(2)",
+      "print(c:GetEdgeScale())",
+    ]);
+    expect(session.printed).toEqual(["Cooldown true 0 0", "10000 5000", "5000", "0 0", "true false false true true", "true", "false", "2"]);
+    expect(session.result().errors).toEqual([]);
   });
 });

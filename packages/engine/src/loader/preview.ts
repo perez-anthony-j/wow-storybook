@@ -17,7 +17,7 @@ import { ErrorLog, NotModelledLog, isClientFile } from "../binding/errors.ts";
 import { Clock } from "../binding/timers.ts";
 import { WidgetBinding, isFunction } from "../binding/widgets.ts";
 import { XmlLoader } from "../binding/xml.ts";
-import { Font, FrameSystem, WidgetError, type ScreenSize, type TextMeasurer } from "../frames/index.ts";
+import { Button, Font, Frame, FrameSystem, WidgetError, type ScreenSize, type TextMeasurer } from "../frames/index.ts";
 import { planXmlLoad, type LoadPlan } from "../xml/index.ts";
 import { apiStubSource } from "./stubs.ts";
 import { clientLoadOrder, dependencyLoadOrder, openAddon, type AddonProblem, type FoundAddon } from "./addons.ts";
@@ -25,6 +25,7 @@ import { AddonDirectory, TEXT_LOCALE, parseToc, tocList, type Toc } from "./toc.
 
 const ENABLED_FOR_ALL = 2;
 const DISABLED = 0;
+const FRAMEXML_STAND_INS = `${SHIPPED_FAKES_DIRECTORY}/FrameXML/`;
 
 /** Length of the client frame `runPreview` runs after the story, in seconds. */
 export const FIRST_FRAME_SECONDS = 0.02;
@@ -48,7 +49,29 @@ export interface PreviewOptions {
   clientBuild?: ClientBuild;
   /** The client's API documentation; with it the preview defines a stub for each documented function nothing else defines (see {@link apiStubSource}). */
   apiDocs?: ApiDocs;
+  /** The client's global strings by name; each becomes a global before the shipped fakes run, unless the engine already defines that name. */
+  globalStrings?: Readonly<Record<string, string>>;
+  /** The client's UI colours, which `C_UIColor.GetColors` returns. */
+  uiColors?: readonly UiColor[];
 }
+
+/** One of the client's UI colours: the global name the client gives it and its components. */
+export interface UiColor {
+  readonly baseTag: string;
+  readonly color: { readonly r: number; readonly g: number; readonly b: number; readonly a: number };
+}
+
+const UI_COLORS_LUA = `
+local colors = ...
+C_UIColor = C_UIColor or {}
+function C_UIColor.GetColors()
+  local list = {}
+  for index, entry in ipairs(colors) do
+    list[index] = { baseTag = entry.baseTag, color = CreateColor(entry.r, entry.g, entry.b, entry.a) }
+  end
+  return list
+end
+`;
 
 /**
  * A loaded addon after its story and first frame. `printed` holds every line
@@ -117,8 +140,13 @@ async function readAddon(files: AddonFiles, addon: FoundAddon): Promise<AddonLoa
 }
 
 /**
- * Loads `addon` the way the client does and runs its story: shipped fakes,
- * then stubs for the documented API when `apiDocs` is given, then the
+ * Loads `addon` the way the client does and runs its story: the global
+ * strings when `globalStrings` is given, so that everything after sees them
+ * as it would in the client, then the shipped fakes in path order, then the
+ * shipped stand-ins for the client's FrameXML under `__fakes__/FrameXML/`
+ * in path order unless `files` holds client addons, then
+ * `C_UIColor.GetColors` when `uiColors` is given, then stubs for the
+ * documented API when `apiDocs` is given, then the
  * client's own addons when `files` holds them (see
  * {@link clientLoadOrder}), then `<addon>/stories/fakes/*.lua`, then the
  * addons the TOC depends on, then the TOC's files with
@@ -160,7 +188,9 @@ export async function startPreview(options: PreviewOptions): Promise<PreviewSess
   const dependencies = await dependencyLoadOrder(toc, addon.slice(parent.length), async (name) =>
     clientNames.has(name.toLowerCase()) || name.toLowerCase().startsWith("blizzard_") ? "loaded" : openAddon(files, `${parent}${name}`),
   );
-  const shippedFakePaths = (await files.list(`${SHIPPED_FAKES_DIRECTORY}/`)).filter((path) => path.toLowerCase().endsWith(".lua")).sort();
+  const shippedLua = (await files.list(`${SHIPPED_FAKES_DIRECTORY}/`)).filter((path) => path.toLowerCase().endsWith(".lua")).sort();
+  const standIns = shippedLua.filter((path) => path.startsWith(FRAMEXML_STAND_INS));
+  const shippedFakePaths = [...shippedLua.filter((path) => !path.startsWith(FRAMEXML_STAND_INS)), ...(client.addons.length > 0 ? [] : standIns)];
   const storyChunkName = story === null ? null : `${addon}/${STORY_DIRECTORY}/${story}${STORY_FILE_SUFFIX}`;
   const storyPath = story === null ? null : directory.resolve(`${STORY_DIRECTORY}/${story}${STORY_FILE_SUFFIX}`);
   const [shippedFakes, addonFakes, clientAddons, dependencyAddons, entries, storySource] = await Promise.all([
@@ -173,7 +203,9 @@ export async function startPreview(options: PreviewOptions): Promise<PreviewSess
   ]);
 
   const session = new Session(options, toc);
+  if (options.globalStrings !== undefined) session.defineGlobalStrings(options.globalStrings);
   session.runFakes(shippedFakes);
+  if (options.uiColors !== undefined) session.installUiColors(options.uiColors);
   if (options.apiDocs !== undefined) session.installStubs(options.apiDocs);
   if (clientAddons.length > 0) session.loadClient(client.problems, clientAddons);
   session.runFakes(addonFakes);
@@ -263,6 +295,23 @@ class Session implements PreviewSession {
       notModelled: notModelled.filter((entry) => fromClient(entry.file)),
     };
     return { ...result, client };
+  }
+
+  defineGlobalStrings(strings: Readonly<Record<string, string>>): void {
+    for (const [name, text] of Object.entries(strings)) if (this.lua.getGlobal(name) === null) this.lua.setGlobal(name, text);
+  }
+
+  installUiColors(colors: readonly UiColor[]): void {
+    const { lua } = this;
+    const list = lua.createTable();
+    colors.forEach(({ baseTag, color }, index) => {
+      const entry = lua.createTable();
+      lua.setField(entry, "baseTag", baseTag);
+      for (const component of ["r", "g", "b", "a"] as const) lua.setField(entry, component, color[component]);
+      lua.setField(list, index + 1, entry);
+    });
+    const { error } = lua.run(UI_COLORS_LUA, "=ui colors", [list]);
+    if (error !== null) throw new Error(`UI colours did not load: ${error.message}`);
   }
 
   runFakes(fakes: readonly SourceFile[]): void {
@@ -382,6 +431,12 @@ class Session implements PreviewSession {
       if (typeof name !== "string") throw new WidgetError('Usage: CreateFont("name")');
       return widgets.tableOf(new Font(frames, name));
     }));
+    const widget = lua.createTable();
+    lua.setField(widget, "IsWidget", lua.createFunction("IsWidget", (value) => widgets.isWidget(value)));
+    lua.setField(widget, "IsFrameWidget", lua.createFunction("IsFrameWidget", (value) => (widgets.regionOf(value)?.asFrame() ?? null) !== null));
+    lua.setGlobal("C_Widget", widget);
+    lua.setGlobal("GetFrameMetatable", lua.createFunction("GetFrameMetatable", () => widgets.metatableOf(Frame)));
+    lua.setGlobal("GetButtonMetatable", lua.createFunction("GetButtonMetatable", () => widgets.metatableOf(Button)));
     this.installInputGlobals();
     this.installAddOns();
   }

@@ -128,6 +128,7 @@ export abstract class Region {
   private alpha = 1;
   private ignoreParentScale = false;
   private ignoreParentAlpha = false;
+  private forbidden = false;
   private nudge: readonly [x: number, y: number] = [0, 0];
   private readonly animationGroups: AnimationGroup[] = [];
   private cacheVersion = -1;
@@ -170,7 +171,11 @@ export abstract class Region {
   }
 
   IsForbidden(): boolean {
-    return false;
+    return this.forbidden;
+  }
+
+  SetForbidden(): void {
+    this.forbidden = true;
   }
 
   /** Templates are not applied. */
@@ -674,11 +679,14 @@ export abstract class TextureBase extends LayeredRegion {
   private texelSnappingBias = 0;
   private readonly masks = new Set<MaskTexture>();
 
-  /** The wrap modes and filter mode are checked and kept; nothing reads them back. */
+  /** The wrap modes and filter mode are checked and kept; nothing reads them back. A wrap mode of true is `REPEAT` and false is `CLAMP`. */
   SetTexture(file: unknown, horizWrap?: unknown, vertWrap?: unknown, filterMode?: unknown): boolean {
     const usage = `Usage: ${this.label()}:SetTexture(file [, horizWrap, vertWrap, filterMode])`;
     if (file !== undefined && file !== null && typeof file !== "string" && typeof file !== "number") throw new WidgetError(usage);
-    const wrap = (mode: unknown): WrapMode => (mode === undefined || mode === null ? "CLAMP" : checkEnum(mode, WRAP_MODES, usage));
+    const wrap = (mode: unknown): WrapMode => {
+      if (mode === undefined || mode === null || mode === false) return "CLAMP";
+      return mode === true ? "REPEAT" : checkEnum(mode, WRAP_MODES, usage);
+    };
     this.wrapModes = [wrap(horizWrap), wrap(vertWrap)];
     this.filterMode = filterMode === undefined || filterMode === null ? "LINEAR" : checkEnum(filterMode, FILTER_MODES, usage);
     this.file = file ?? null;
@@ -692,8 +700,13 @@ export abstract class TextureBase extends LayeredRegion {
     return this.file;
   }
 
-  /** With `useAtlasSize` true and the atlas size known, the texture is resized to it. */
+  /** With `useAtlasSize` true and the atlas size known, the texture is resized to it. Nil clears the atlas. */
   SetAtlas(atlas: unknown, useAtlasSize?: unknown): void {
+    if (atlas === undefined || atlas === null) {
+      this.atlas = null;
+      this.system.invalidate();
+      return;
+    }
     if (typeof atlas !== "string") throw new WidgetError(`Usage: ${this.label()}:SetAtlas(atlas [, useAtlasSize])`);
     this.atlas = atlas;
     this.file = null;

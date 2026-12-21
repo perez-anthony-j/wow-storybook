@@ -35,7 +35,7 @@ import {
   type SourceLocation,
   type TextureDefinition,
 } from "../xml/index.ts";
-import type { ErrorLog, NotModelledLog } from "./errors.ts";
+import { isClientFile, type ErrorLog, type NotModelledLog } from "./errors.ts";
 import { isFunction, isTable, type ScriptObject, type WidgetBinding } from "./widgets.ts";
 
 const XML_HELPERS_LUA = `
@@ -70,9 +70,13 @@ local function chain(...)
   end
 end
 
-local function method(name)
+local function method(name, at)
   return function(self, ...)
-    return self[name](self, ...)
+    local handler = self[name]
+    if handler == nil then
+      error(at .. ": attempt to call method '" .. name .. "' (a nil value)", 0)
+    end
+    return handler(self, ...)
   end
 end
 
@@ -121,6 +125,9 @@ const HANDLER_PARAMETERS: ReadonlyMap<string, string> = new Map([
   ["OnHyperlinkClick", "link, text, button, region, left, bottom, width, height"],
   ["OnHyperlinkEnter", "link, text, region, left, bottom, width, height"],
   ["OnHyperlinkLeave", ""],
+  ["OnGamePadButtonDown", "button"],
+  ["OnGamePadButtonUp", "button"],
+  ["OnGamePadStick", "stick, x, y, len"],
 ]);
 
 const PROPERTY_METHODS: ReadonlyMap<string, string> = new Map([
@@ -367,6 +374,9 @@ export class XmlLoader {
    * is recorded with the client's message at the calling line, and the frame
    * is created with the templates that do exist. A `frameType` naming an
    * intrinsic builds its base widget type with the intrinsic applied first.
+   * When every template and the intrinsic are defined in client files,
+   * whatever goes wrong while they are applied and while `OnLoad` and
+   * `OnShow` run is filed as the client's, still at the calling line.
    */
   createFrame(frameType: LuaValue | undefined, name: LuaValue | undefined, parent: LuaValue | undefined, templates: LuaValue | undefined): LuaTableRef {
     const requested = typeof templates === "string" ? templates.split(",").map((template) => template.trim()).filter((template) => template !== "") : [];
@@ -379,12 +389,17 @@ export class XmlLoader {
     if (inherits.length > 0 || intrinsic !== null) {
       const at = this.errors.locate(this.widgets.callerStack()) ?? { file: "CreateFrame", line: 0 };
       const type = typeof frameType === "string" && intrinsic !== null ? frameType : frame.GetObjectType();
-      const resolved = this.resolve(emptyFrame(type, at, null, false, inherits));
-      const created: Frame[] = [];
-      const anchors: Array<() => void> = [];
-      this.applyFrame(frame, resolved, created, anchors);
-      for (const apply of anchors) apply();
-      this.loaded(created);
+      const build = () => {
+        const resolved = this.resolve(emptyFrame(type, at, null, false, inherits));
+        const created: Frame[] = [];
+        const anchors: Array<() => void> = [];
+        this.applyFrame(frame, resolved, created, anchors);
+        for (const apply of anchors) apply();
+        this.loaded(created);
+      };
+      const used = intrinsic === null ? inherits : [type, ...inherits];
+      if (requested.length === inherits.length && used.every((template) => isClientFile(this.templates.get(template)?.at.file ?? ""))) this.errors.duringClient(build);
+      else build();
     }
     return this.widgets.tableOf(frame);
   }
@@ -676,7 +691,10 @@ export class XmlLoader {
       const font = this.fontObject(definition.fontObject, definition.at);
       if (font !== null) fontString.SetFontObject(font);
     }
-    const { font, outline, monochrome } = definition.properties;
+    const { outline, monochrome } = definition.properties;
+    const named = definition.properties.font === undefined ? undefined : this.system.findFont(definition.properties.font);
+    if (named !== undefined) fontString.SetFontObject(named);
+    const font = named === undefined ? definition.properties.font : undefined;
     if (font !== undefined || definition.fontHeight !== null || outline !== undefined || monochrome !== undefined) {
       const current = fontString.GetFont();
       const path = font ?? current?.[0];
@@ -821,7 +839,7 @@ export class XmlLoader {
         return isFunction(compiled) ? [compiled] : [];
       }
       case "method": {
-        const caller = this.lua.call(this.method, [action.name]).values[0];
+        const caller = this.lua.call(this.method, [action.name, `${action.at.file}:${action.at.line}`]).values[0];
         return isFunction(caller) ? [caller] : [];
       }
       case "function": {

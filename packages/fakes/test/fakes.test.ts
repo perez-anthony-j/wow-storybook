@@ -19,12 +19,14 @@ const PRELUDE = [
   "local function count(...) return select('#', ...) end",
 ].join("\n");
 
+const STAND_INS = "__fakes__/FrameXML/";
+
 let lua: WowLuaRuntime;
 let fakeNames: string[];
 let fakes: Record<string, string>;
 
 beforeAll(async () => {
-  fakeNames = (await readdir(FAKES_DIRECTORY)).filter((name) => name.endsWith(".lua")).sort();
+  fakeNames = (await readdir(FAKES_DIRECTORY, { recursive: true })).filter((name) => name.endsWith(".lua")).sort();
   const sources = await Promise.all(fakeNames.map((name) => readFile(join(FAKES_DIRECTORY, name), "utf8")));
   fakes = Object.fromEntries(fakeNames.map((name, index) => [`__fakes__/${name}`, sources[index] ?? ""]));
 });
@@ -60,10 +62,11 @@ describe("shipped fakes", () => {
     expect(session.result().errors).toEqual([]);
   });
 
-  it("each load without the others", async () => {
+  it("each load without the others, a stand-in for the client's FrameXML with only the C API fakes beside it", async () => {
+    const cApi = Object.fromEntries(Object.entries(fakes).filter(([path]) => !path.startsWith(STAND_INS)));
     for (const [path, source] of Object.entries(fakes)) {
       const runtime = await createLuaRuntime();
-      const files = memoryFiles({ [path]: source, "MyAddon/MyAddon.toc": TOC, "MyAddon/Core.lua": "" });
+      const files = memoryFiles({ ...(path.startsWith(STAND_INS) ? cApi : {}), [path]: source, "MyAddon/MyAddon.toc": TOC, "MyAddon/Core.lua": "" });
       const session = await startPreview({ lua: runtime, files, measurer: fakeTextMeasurer, addon: "MyAddon", story: null });
       expect(session.result().errors, path).toEqual([]);
       runtime.close();
@@ -143,6 +146,10 @@ describe("C_CVar", () => {
     ).toEqual(["string nil 0", "boolean 1 1 true", "on false nil 0", "string string boolean boolean boolean boolean boolean"]);
   });
 
+  it("holds the text scale variables at their defaults", async () => {
+    expect(await printed("print(GetCVar('userFontScale'), C_CVar.GetCVarDefault('userFontScaleGlue'))")).toEqual(["1 1"]);
+  });
+
   it("fires CVAR_UPDATE on a set", async () => {
     expect(
       await printed(
@@ -152,6 +159,29 @@ describe("C_CVar", () => {
         "C_CVar.SetCVar('Sound_EnableSFX', '0')",
       ),
     ).toEqual(["CVAR_UPDATE Sound_EnableSFX 0"]);
+  });
+});
+
+describe("client constants and strings", () => {
+  it("give the inventory constants the client's FrameXML reads", async () => {
+    expect(await printed("print(Constants.InventoryConstants.NumBagSlots, Constants.InventoryConstants.NumReagentBagSlots, NUM_BAG_SLOTS)")).toEqual(["4 1 4"]);
+  });
+
+  it("pick the female form of a string for a female gender", async () => {
+    expect(await printed("READY, READY_FEMALE = 'Ready', 'Ready (f)'", "print(GetText('READY', 3), GetText('READY', 2), GetText('READY'), GetText('ACCEPT', 3))")).toEqual(["Ready (f) Ready Ready Accept"]);
+  });
+
+  it("keep a global string that is already defined", async () => {
+    const session = await startPreview({ lua, files: memoryFiles({ ...fakes, "MyAddon/MyAddon.toc": TOC, "MyAddon/Core.lua": "print(ACCEPT, CANCEL)" }), measurer: fakeTextMeasurer, addon: "MyAddon", story: null, globalStrings: { ACCEPT: "Take" } });
+    expect(session.printed).toEqual(["Take Cancel"]);
+  });
+
+  it("take a static constants table and leave it as it is", async () => {
+    expect(await printed("local constants = { A = 1 }", "print(select('#', RegisterStaticConstants(constants)), constants.A)")).toEqual(["0 1"]);
+  });
+
+  it("report a client that is not a GM client", async () => {
+    expect(await printed("print(IsGMClient())")).toEqual(["false"]);
   });
 });
 
@@ -650,6 +680,39 @@ describe("Color, Util, Enum and Constants", () => {
       "|cffa335ee number table 1 0.82 0",
       "|cffffd200x|r |cff00ff00x|r ff336699",
     ]);
+  });
+
+  it("gives quality colours as colour objects and wraps text in colour codes", async () => {
+    expect(
+      await printed(
+        "local epic = C_ColorOverrides.GetColorForQuality(Enum.ItemQuality.Epic)",
+        "print(epic:GenerateHexColorMarkup(), C_ColorOverrides.GetDefaultColorForQuality(0):GenerateHexColor(), C_ColorOverrides.GetColorForQuality(4) ~= epic)",
+        "print(C_ColorUtil.GenerateTextColorCode(CreateColor(1, 0.5, 0, 0.2)), C_ColorUtil.WrapTextInColor('x', epic), C_ColorUtil.WrapTextInColorCode('y', 'ff00ff00'))",
+      ),
+    ).toEqual(["|cffa335ee ff9d9d9d true", "ffff8000 |cffa335eex|r |cff00ff00y|r"]);
+  });
+
+  it("builds quality colours with CreateColor alone, as the client's colour manager does before the colour helpers load", async () => {
+    expect(await printed("CreateColorFromHexString, CreateColorFromBytes = nil, nil", "print(C_ColorOverrides.GetColorForQuality(2):GenerateHexColor())")).toEqual(["ff1eff00"]);
+  });
+
+  it("builds curves that evaluate between their points", async () => {
+    expect(
+      await printed(
+        "local curve = C_CurveUtil.CreateCurve()",
+        "print(curve:GetType(), curve:GetPointCount(), curve:Evaluate(0.5))",
+        "curve:AddPoint(1, 100)",
+        "curve:AddPoint(0, 0)",
+        "print(curve:GetPointCount(), curve:GetPoint(1):GetXY())",
+        "print(curve:Evaluate(-1), curve:Evaluate(0.25), curve:Evaluate(2))",
+        "curve:SetType(Enum.LuaCurveType.Step)",
+        "print(curve:GetType(), curve:Evaluate(0.75), curve:Copy():Evaluate(0.75), #curve:GetPoints())",
+        "curve:RemovePoint(1)",
+        "print(curve:GetPointCount(), curve:Evaluate(0))",
+        "curve:ClearPoints()",
+        "print(curve:GetPointCount(), curve:HasSecretValues())",
+      ),
+    ).toEqual(["0 0 0", "2 0 0", "0 25 100", "1 0 0 2", "1 100", "0 false"]);
   });
 
   it("offers the shared table, mixin and number helpers", async () => {

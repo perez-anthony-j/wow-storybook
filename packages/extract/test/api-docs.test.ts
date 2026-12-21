@@ -87,6 +87,17 @@ describe("parseApiDocs", () => {
     expect(docs.constants).toEqual({ ThingConstants: { MAX_THINGS: 12, PREFIX: "t_" } });
   });
 
+  it("keeps negative enum values and constants", () => {
+    const { docs } = parseApiDocs([
+      `local Signed = { Name = "Signed", Type = "System", Tables = {
+        { Name = "Slot", Type = "Enumeration", Fields = { { Name = "None", Type = "Slot", EnumValue = -1 }, { Name = "First", Type = "Slot", EnumValue = 0 } } },
+        { Name = "SlotConstants", Type = "Constants", Values = { { Name = "NO_SLOT", Type = "Slot", Value = -1 }, { Name = "SCALE", Type = "number", Value = -0.5 } } },
+      } };`,
+    ]);
+    expect(docs.enums).toEqual({ Slot: { None: -1, First: 0 } });
+    expect(docs.constants).toEqual({ SlotConstants: { NO_SLOT: -1, SCALE: -0.5 } });
+  });
+
   it("counts sources that hold no documentation table", () => {
     expect(parseApiDocs([SYSTEM, "this is not lua {{{", ""]).unparsed).toBe(2);
   });

@@ -1,6 +1,5 @@
 --- Currencies and money text. No currency is known and the currency list is
---- empty; the coin formatters work for any amount of copper. Also defines
---- `GetMoneyString`.
+--- empty; the coin formatters work for any amount of copper.
 
 local GOLD = "|TInterface\\MoneyFrame\\UI-GoldIcon:0:0:2:0|t"
 local SILVER = "|TInterface\\MoneyFrame\\UI-SilverIcon:0:0:2:0|t"
@@ -48,8 +47,4 @@ end
 
 function C_CurrencyInfo.GetCurrencyIDFromLink(currencyLink)
   return tonumber(strmatch(currencyLink, "currency:(%d+)")) or 0
-end
-
-function GetMoneyString(money)
-  return C_CurrencyInfo.GetCoinTextureString(money)
 end

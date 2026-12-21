@@ -1,6 +1,5 @@
 import {
   CLIENT_ADDONS_DIRECTORY,
-  SHIPPED_FAKES_DIRECTORY,
   type LuaCallResult,
   type LuaErrorRecord,
   type LuaFunctionRef,
@@ -15,6 +14,7 @@ type LuaError = NonNullable<LuaCallResult["error"]>;
 const POSITION = /^(.+?):(\d+): /s;
 const NIL_ACCESS = /attempt to (call|index) (global|field|method|local|upvalue) '([^']+)' \(a nil value\)/;
 const TRACEBACK_LINE = /^\s*(.+?):(\d+):/;
+const SHORTENED_FRAME = /^(\s*)(\.\.\.[^:\n]+):/gm;
 
 /** Whether `file` is one of the client's own files. */
 export function isClientFile(file: string): boolean {
@@ -52,9 +52,10 @@ export class NotModelledLog {
  * starts at a global table.
  *
  * Errors raised by the client's own code go to `clientRecords` instead of
- * `records`: every error recorded inside {@link duringClient}, and later
- * ones located in a client file whose stack runs through no addon or story
- * file.
+ * `records`: every error recorded inside {@link duringClient}, and every
+ * error located in a client file, whatever code called it. A stack keeps
+ * the addon code that led to such an error; its shortened chunk names are
+ * replaced by the full ones.
  */
 export class ErrorLog {
   readonly records: LuaErrorRecord[] = [];
@@ -82,8 +83,10 @@ export class ErrorLog {
   }
 
   record(error: LuaError, phase: Phase = this.current): void {
-    const record = { ...error, call: error.call ?? this.missingName(error), phase };
-    (this.inClient || this.raisedByClient(record) ? this.clientRecords : this.records).push(record);
+    const stack = error.stack === null ? null : error.stack.replace(SHORTENED_FRAME, (_, indent: string, file: string) => `${indent}${this.resolveFile(file)}:`);
+    const record = { ...error, stack, call: error.call ?? this.missingName(error), phase };
+    const client = this.inClient || (record.file !== null && isClientFile(record.file));
+    (client ? this.clientRecords : this.records).push(record);
   }
 
   /** Runs `action`, filing every error it records as the client's. */
@@ -121,15 +124,6 @@ export class ErrorLog {
     this.current = previous;
     if (result.error !== null) this.record(result.error, phase);
     return result;
-  }
-
-  private raisedByClient(error: LuaError): boolean {
-    if (error.file === null || !isClientFile(error.file)) return false;
-    return (error.stack ?? "").split("\n").every((line) => {
-      const match = TRACEBACK_LINE.exec(line);
-      const file = match === null ? null : this.resolveFile(match[1] ?? "");
-      return file === null || !this.sources.has(file) || isClientFile(file) || file.startsWith(`${SHIPPED_FAKES_DIRECTORY}/`);
-    });
   }
 
   private resolveFile(file: string): string {

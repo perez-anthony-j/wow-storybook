@@ -1,9 +1,10 @@
-import type { ClientCode, FrameNode, LayoutReport, LuaErrorRecord, NotModelled, Rect } from "@wow-storybook/contracts";
+import { CLIENT_ADDONS_DIRECTORY, SHIPPED_FAKES_DIRECTORY, type ClientCode, type FrameNode, type LayoutReport, type LuaErrorRecord, type NotModelled, type Rect } from "@wow-storybook/contracts";
 import { clippedDescendantCounts } from "./analysis.ts";
 
 const MAX_LABEL_TEXT = 40;
 const MAX_NOT_MODELLED_PLACES = 5;
 const MAX_CLIENT_ERRORS = 10;
+const STACK_FRAME = /^\s*([^\s[=(].*?):(\d+):/gm;
 const WOW_ESCAPE = /\|(?:c[0-9a-fA-F]{8}|r|n|\||H[^|]*\|h|h|T[^|]*\|t|A[^|]*\|a)/g;
 
 const round = (value: number): number => Math.round(value * 100) / 100;
@@ -49,23 +50,45 @@ function formatNotModelled(entries: readonly NotModelled[]): string[] {
 
 const counted = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
-function formatClientCode(client: ClientCode): string[] {
+const isAddonFile = (file: string): boolean => !file.startsWith(`${CLIENT_ADDONS_DIRECTORY}/`) && !file.startsWith(`${SHIPPED_FAKES_DIRECTORY}/`);
+
+/** Where addon code led to a client error: the error's own location when it is in an addon file, else the innermost addon frame of its stack. */
+function addonOrigin(error: LuaErrorRecord): string | null {
+  if (error.file !== null && isAddonFile(error.file)) return `${error.file}${error.line === null ? "" : `:${error.line}`}`;
+  for (const [, file = "", line] of (error.stack ?? "").matchAll(STACK_FRAME)) if (isAddonFile(file)) return `${file}:${line}`;
+  return null;
+}
+
+function countedLines(lines: readonly string[]): [line: string, count: number][] {
   const counts = new Map<string, number>();
-  for (const error of client.errors) {
-    const line = formatError(error);
-    counts.set(line, (counts.get(line) ?? 0) + 1);
-  }
+  for (const line of lines) counts.set(line, (counts.get(line) ?? 0) + 1);
+  return [...counts];
+}
+
+const withCount = ([line, count]: [string, number]): string => (count > 1 ? `${line} x${count}` : line);
+
+function formatClientCode(client: ClientCode): string[] {
   const heading = `Client code (${counted(client.addons.length, "addon")}, ${counted(client.errors.length, "error")}, ${client.notModelled.length} not modelled):`;
-  const frequent = [...counts].sort(([, left], [, right]) => right - left);
-  const listed = frequent.slice(0, MAX_CLIENT_ERRORS).map(([line, count]) => (count > 1 ? `${line} x${count}` : line));
+  const frequent = countedLines(client.errors.map(formatError)).sort(([, left], [, right]) => right - left);
+  const listed = frequent.slice(0, MAX_CLIENT_ERRORS).map(withCount);
   const rest = frequent.length - listed.length;
-  return [heading, ...listed, ...(rest > 0 ? [`- ${rest} more, in the JSON report`] : [])];
+  const reached = client.errors.flatMap((error) => {
+    const origin = addonOrigin(error);
+    return origin === null ? [] : [`${formatError(error)} from ${origin}`];
+  });
+  return [
+    heading,
+    ...listed,
+    ...(rest > 0 ? [`- ${rest} more, in the JSON report`] : []),
+    ...(reached.length > 0 ? [`Client errors the addon's code led to (${reached.length}):`, ...countedLines(reached).map(withCount)] : []),
+  ];
 }
 
 /**
  * Renders a report as compact plain text: errors, overlaps, clipping, what
  * is not modelled, the most frequent of the client code's own errors when
- * it was loaded, then the frame tree.
+ * it was loaded and every one of them that addon code led to, with the
+ * addon line it came from, then the frame tree.
  */
 export function formatReport(report: LayoutReport): string {
   const nodes = new Map(report.snapshot.nodes.map((node) => [node.id, node]));

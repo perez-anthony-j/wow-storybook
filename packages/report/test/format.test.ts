@@ -188,6 +188,28 @@ describe("formatReport client code", () => {
     ]);
   });
 
+  it("lists every client error that addon code led to with the addon line it came from", () => {
+    const stack = "\t__client__/one/a.lua:3: in function 'Helper'\n\t__fakes__/Util.lua:8: in function <__fakes__/Util.lua:6>\n\tA/Core.lua:7: in main chunk";
+    const text = formatReport(
+      report({
+        addons: ["Blizzard_One"],
+        errors: [
+          { ...clientError("__client__/one/a.lua:3: broke", "__client__/one/a.lua", 3), stack },
+          { ...clientError("__client__/one/a.lua:3: broke", "__client__/one/a.lua", 3), stack },
+          clientError('A/Core.lua:9: <Frame> mixin "M" is not a table', "A/Core.lua", 9),
+          { ...clientError("__client__/one/b.lua:1: alone", "__client__/one/b.lua", 1), stack: "\t__client__/one/b.lua:1: in main chunk" },
+        ],
+        notModelled: [],
+      }),
+    ).split("\n");
+    const start = text.indexOf("Client errors the addon's code led to (3):");
+    expect(start).toBeGreaterThan(text.indexOf("Client code (1 addon, 4 errors, 0 not modelled):"));
+    expect(text.slice(start + 1, start + 3)).toEqual([
+      "- __client__/one/a.lua:3: broke at __client__/one/a.lua:3 phase=load from A/Core.lua:7 x2",
+      '- A/Core.lua:9: <Frame> mixin "M" is not a table at A/Core.lua:9 phase=load from A/Core.lua:9',
+    ]);
+  });
+
   it("prints no section without client code", () => {
     expect(formatReport(report())).not.toContain("Client code");
   });

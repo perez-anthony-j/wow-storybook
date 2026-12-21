@@ -262,6 +262,21 @@ describe("XML templates", () => {
     ]);
   });
 
+  it("reports a script method the frame does not have at the XML line, naming the method", async () => {
+    const session = await preview("Methods.xml", {
+      "Methods.xml": `<Ui>
+        <Frame name="NoMethods" parent="UIParent">
+          <Scripts>
+            <OnLoad method="Missing"/>
+          </Scripts>
+        </Frame>
+      </Ui>`,
+    });
+    expect(session.result().errors.map(({ message, file, line, call }) => ({ message, file, line, call }))).toEqual([
+      { message: "MyAddon/Methods.xml:4: attempt to call method 'Missing' (a nil value)", file: "MyAddon/Methods.xml", line: 4, call: "Missing" },
+    ]);
+  });
+
   it("applies the templates of a CreateFrame list that exist and records the ones that do not", async () => {
     const session = await preview("Templates.xml\nCore.lua", {
       "Templates.xml": `<Ui><Frame name="SizedTemplate" virtual="true"><Size x="30" y="40"/></Frame></Ui>`,

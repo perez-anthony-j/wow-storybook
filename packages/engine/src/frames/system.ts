@@ -2,6 +2,7 @@ import { DEFAULT_SCREEN, type FrameNode, type FrameSnapshot } from "@wow-storybo
 import { optionalString } from "./args.ts";
 import { UnknownFrameTypeError, WidgetError } from "./errors.ts";
 import { Button, CheckButton } from "./button.ts";
+import { Cooldown } from "./cooldown.ts";
 import { EditBox } from "./editbox.ts";
 import { Font } from "./fontobject.ts";
 import { Frame } from "./frame.ts";
@@ -23,6 +24,7 @@ const FRAME_CONSTRUCTORS = new Map<string, FrameConstructor>([
   ["slider", Slider],
   ["statusbar", StatusBar],
   ["gametooltip", GameTooltip],
+  ["cooldown", Cooldown],
 ]);
 
 const DEFAULT_FONT_PATH = "Fonts\\FRIZQT__.TTF";
