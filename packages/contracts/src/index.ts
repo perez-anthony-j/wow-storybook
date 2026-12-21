@@ -210,6 +210,8 @@ export type LayoutDifference = z.infer<typeof LayoutDifferenceSchema>;
 export const STORY_DIRECTORY = "stories";
 export const STORY_FILE_SUFFIX = ".story.lua";
 export const ADDON_FAKES_DIRECTORY = "stories/fakes";
+/** Path prefix under which `AddonFiles` exposes the fakes the tool ships. */
+export const SHIPPED_FAKES_DIRECTORY = "__fakes__";
 export const DEFAULT_SCREEN = { width: 1365.33, height: 768 } as const;
 export const DEFAULT_LAYOUT_TOLERANCE = 0.5;
 
