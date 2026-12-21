@@ -1,0 +1,10 @@
+{
+  "name": "@wow-storybook/fakes",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@wow-storybook/contracts": "workspace:*",
+    "@wow-storybook/engine": "workspace:*"
+  }
+}

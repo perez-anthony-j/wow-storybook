@@ -2,10 +2,10 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { FrameNode } from "@wow-storybook/contracts";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createLuaRuntime, fakeTextMeasurer, startPreview, type WowLuaRuntime } from "../src/index.ts";
-import { memoryFiles } from "./fixtures/files.ts";
+import { createLuaRuntime, fakeTextMeasurer, startPreview, type WowLuaRuntime } from "@wow-storybook/engine";
+import { memoryFiles } from "../../engine/test/fixtures/files.ts";
 
-const FAKES_DIRECTORY = join(import.meta.dirname, "../fakes");
+const FAKES_DIRECTORY = join(import.meta.dirname, "../lua");
 
 const TOC = "## Interface: 16001\nCore.lua";
 

@@ -11,7 +11,7 @@ import { SHIPPED_FAKES_DIRECTORY } from "@wow-storybook/contracts";
 
 const RENDERER_ROOT = fileURLToPath(new URL("../../renderer", import.meta.url));
 const WORKSPACE_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
-const FAKES_ROOT = fileURLToPath(new URL("../../engine/fakes", import.meta.url));
+const FAKES_ROOT = fileURLToPath(new URL("../../fakes/lua", import.meta.url));
 const CLIENT_CONTENT_TYPES: Record<string, string> = { ".ttf": "font/ttf", ".png": "image/png" };
 const DEFAULT_ENTRY = "/src/entry.ts";
 

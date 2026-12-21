@@ -57,6 +57,15 @@ importers:
         specifier: 1.0.0
         version: 1.0.0
 
+  packages/fakes:
+    devDependencies:
+      '@wow-storybook/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@wow-storybook/engine':
+        specifier: workspace:*
+        version: link:../engine
+
   packages/renderer:
     dependencies:
       '@wow-storybook/contracts':
