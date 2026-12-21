@@ -21,6 +21,12 @@ export interface Manifest {
     apiFunctions: number;
     apiNamespaceMembers: number;
     apiEvents: number;
+    apiDocFunctions: number;
+    apiDocEnums: number;
+    apiDocConstants: number;
+    apiDocUnparsed: number;
+    globalStrings: number;
+    uiColors: number;
     unreadable: number;
   };
   totalBytes: number;

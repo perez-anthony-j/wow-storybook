@@ -1,0 +1,55 @@
+import { describe, expect, it } from "vitest";
+import { readDb2 } from "../src/db2.ts";
+import { Db2FormatError } from "../src/errors.ts";
+import { buildDb2, type Column } from "./db2-fixture.ts";
+
+describe("readDb2", () => {
+  const recordSize = 10;
+  const strings = "\0ONE\0First\0TWO\0Second\0";
+  const pointer = (row: number, byte: number, tableIndex: number, total: number, firstRecord: number): number =>
+    tableIndex + (total - firstRecord) * recordSize - (row * recordSize + byte);
+  const columns: Column[] = [
+    { bits: 32, type: 0 },
+    { bits: 32, type: 0 },
+    { bits: 3, type: 3, pallet: [10, 20, 30] },
+    { bits: 5, type: 1 },
+  ];
+  const buffer = buildDb2(
+    columns,
+    [
+      {
+        key: 0n,
+        rows: [
+          [pointer(0, 0, 1, 3, 0), pointer(0, 4, 5, 3, 0), 2, 7],
+          [pointer(1, 0, 11, 3, 0), pointer(1, 4, 15, 3, 0), 1, 9],
+        ],
+        strings,
+        ids: [100, 200],
+        copies: [[300, 100]],
+      },
+      { key: 99n, rows: [[0, 0, 0, 0]], strings: "\0", ids: [400], copies: [] },
+    ],
+    recordSize,
+  );
+
+  it("reads strings, pallet and bitpacked columns, and copy rows, skipping encrypted sections", () => {
+    expect(readDb2(buffer, [0, 1])).toEqual([
+      { id: 100, values: ["ONE", "First", 30, 7] },
+      { id: 200, values: ["TWO", "Second", 20, 9] },
+      { id: 300, values: ["ONE", "First", 30, 7] },
+    ]);
+  });
+
+  it("rejects data that is not a WDC5 table", () => {
+    expect(() => readDb2(Buffer.from("WDC3".padEnd(300, "\0")), [])).toThrow(Db2FormatError);
+  });
+
+  it("rejects storage types it does not decode", () => {
+    const unsupported = buildDb2(
+      [{ bits: 32, type: 2 }],
+      [{ key: 0n, rows: [[1]], strings: "\0", ids: [1], copies: [] }],
+      4,
+    );
+    expect(() => readDb2(unsupported, [])).toThrow(Db2FormatError);
+  });
+});

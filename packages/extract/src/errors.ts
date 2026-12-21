@@ -53,3 +53,20 @@ export class BlpFormatError extends Error {
     this.name = "BlpFormatError";
   }
 }
+
+export class Db2FormatError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "Db2FormatError";
+  }
+}
+
+export class ClientTableUnavailableError extends Error {
+  readonly fileDataId: number;
+
+  constructor(name: string, fileDataId: number) {
+    super(`${name} (file ${fileDataId}) is not readable from the game archives`);
+    this.name = "ClientTableUnavailableError";
+    this.fileDataId = fileDataId;
+  }
+}

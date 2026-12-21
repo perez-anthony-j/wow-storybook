@@ -44,6 +44,8 @@ async function main(argv: string[]): Promise<number> {
         `Product ${manifest.product}, build ${manifest.build}, interface ${manifest.interfaceVersion}`,
         `${manifest.counts.interfaceFiles} interface files, ${manifest.counts.fonts} fonts, ${manifest.counts.textureIndex} textures indexed`,
         `${manifest.counts.apiFunctions} global API functions, ${manifest.counts.apiNamespaceMembers} namespaced functions, ${manifest.counts.apiEvents} events`,
+        `${manifest.counts.apiDocFunctions} documented functions, ${manifest.counts.apiDocEnums} enums, ${manifest.counts.apiDocConstants} constants tables`,
+        `${manifest.counts.globalStrings} global strings, ${manifest.counts.uiColors} UI colours`,
         `${manifest.counts.unreadable} files skipped (encrypted or not stored locally)`,
         `${(manifest.totalBytes / 1024 / 1024).toFixed(1)} MiB written in ${seconds}s`,
         "",

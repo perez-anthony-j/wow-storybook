@@ -1,13 +1,16 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { parseApiDocs } from "./api-docs.ts";
 import { parseApiDocumentation } from "./api-names.ts";
 import { replaceDirectory } from "./atomic.ts";
 import { parseBuildInfo } from "./build-info.ts";
 import { ArchiveReader, READER_NAME } from "./casc.ts";
-import { InstallNotFoundError, ProductNotFoundError } from "./errors.ts";
+import { ClientTableUnavailableError, InstallNotFoundError, ProductNotFoundError } from "./errors.ts";
+import { GLOBAL_STRINGS_FILE_ID, parseGlobalStrings } from "./global-strings.ts";
 import { ensureListfile, isFont, isInterfaceCode, isTexture, parseListfile } from "./listfile.ts";
 import { hashFileList, writeManifest, type Manifest } from "./manifest.ts";
 import { TEXTURE_INDEX_FILE } from "./texture.ts";
+import { GLOBAL_COLOR_FILE_ID, parseUiColors } from "./ui-colors.ts";
 
 export interface ExtractOptions {
   installDir: string;
@@ -24,8 +27,12 @@ export interface ProgressEvent {
 }
 
 export const API_NAMES_FILE = "api-names.json";
+export const API_DOCS_FILE = "api-docs.json";
+export const GLOBAL_STRINGS_FILE = "global-strings.json";
+export const UI_COLORS_FILE = "ui-colors.json";
 
 const API_DOC_SOURCE = /^interface\/addons\/blizzard_apidocumentation(generated)?\/.+\.lua$/;
+const API_DOC_TABLES = /^interface\/addons\/blizzard_apidocumentationgenerated\/.+\.lua$/;
 
 export function interfaceVersionFromBuild(build: string): number {
   const [major = 0, minor = 0, patch = 0] = build.split(".").map(Number);
@@ -94,6 +101,7 @@ export async function extractClientData(options: ExtractOptions): Promise<Manife
 
     const written: string[] = [];
     const apiSources: string[] = [];
+    const apiDocTables: string[] = [];
     let totalBytes = 0;
     let unreadable = 0;
 
@@ -111,6 +119,9 @@ export async function extractClientData(options: ExtractOptions): Promise<Manife
           if (API_DOC_SOURCE.test(name)) {
             apiSources.push(data.toString("utf8"));
           }
+          if (API_DOC_TABLES.test(name)) {
+            apiDocTables.push(data.toString("utf8"));
+          }
         }
         done += 1;
         if (done % 250 === 0 || done === group.size) {
@@ -123,6 +134,20 @@ export async function extractClientData(options: ExtractOptions): Promise<Manife
 
     const api = parseApiDocumentation(apiSources);
     await writeInto(staged, API_NAMES_FILE, `${JSON.stringify(api, null, 2)}\n`);
+    const apiDocs = parseApiDocs(apiDocTables);
+    await writeInto(staged, API_DOCS_FILE, JSON.stringify(apiDocs.docs));
+    const globalStringsData = reader.read(GLOBAL_STRINGS_FILE_ID);
+    if (globalStringsData === null) {
+      throw new ClientTableUnavailableError("GlobalStrings.db2", GLOBAL_STRINGS_FILE_ID);
+    }
+    const globalStrings = parseGlobalStrings(globalStringsData);
+    await writeInto(staged, GLOBAL_STRINGS_FILE, JSON.stringify(globalStrings));
+    const uiColorsData = reader.read(GLOBAL_COLOR_FILE_ID);
+    if (uiColorsData === null) {
+      throw new ClientTableUnavailableError("GlobalColor.db2", GLOBAL_COLOR_FILE_ID);
+    }
+    const uiColors = parseUiColors(uiColorsData);
+    await writeInto(staged, UI_COLORS_FILE, JSON.stringify(uiColors));
     await writeInto(staged, TEXTURE_INDEX_FILE, JSON.stringify(textureIndex));
 
     const manifest: Manifest = {
@@ -141,6 +166,12 @@ export async function extractClientData(options: ExtractOptions): Promise<Manife
         apiFunctions: api.functions.length,
         apiNamespaceMembers: Object.values(api.namespaces).reduce((sum, ns) => sum + ns.functions.length, 0),
         apiEvents: api.events.length,
+        apiDocFunctions: apiDocs.docs.functions.length,
+        apiDocEnums: Object.keys(apiDocs.docs.enums).length,
+        apiDocConstants: Object.keys(apiDocs.docs.constants).length,
+        apiDocUnparsed: apiDocs.unparsed,
+        globalStrings: Object.keys(globalStrings).length,
+        uiColors: uiColors.length,
         unreadable,
       },
       totalBytes,
