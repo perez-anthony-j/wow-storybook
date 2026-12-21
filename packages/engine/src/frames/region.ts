@@ -5,6 +5,7 @@ import {
   type Color,
   type DrawLayer,
   type FrameNode,
+  type NodeOwner,
 } from "@wow-storybook/contracts";
 import { checkColor, checkEnum, checkNumber, colorResult, luaTruthy, optionalNumber, optionalString, type ColorResult } from "./args.ts";
 import { AnimationGroup } from "./animation.ts";
@@ -133,11 +134,16 @@ export abstract class Region {
   private readonly animationGroups: AnimationGroup[] = [];
   private cacheVersion = -1;
   private cachedRect: ScreenRect | null = null;
+  /** Whose code created this object; see the `owner` of {@link FrameNode}. */
+  readonly createdBy: NodeOwner;
+  private shownBy: NodeOwner | null = null;
 
   constructor(system: FrameSystem, name: string | null, parent: Frame | null) {
     this.system = system;
     this.parentFrame = parent;
     this.name = name;
+    const running = system.owners.running();
+    this.createdBy = running.kind === "client" && parent !== null ? parent.createdBy : running;
     this.id = system.register(this, name);
   }
 
@@ -435,7 +441,7 @@ export abstract class Region {
   }
 
   Show(): void {
-    this.shown = true;
+    this.setShownFlag(true);
   }
 
   Hide(): void {
@@ -443,7 +449,15 @@ export abstract class Region {
   }
 
   SetShown(shown: unknown): void {
-    this.shown = luaTruthy(shown);
+    this.setShownFlag(luaTruthy(shown));
+  }
+
+  private setShownFlag(shown: boolean): void {
+    if (shown && !this.shown && (this.createdBy.kind === "client" || this.createdBy.kind === "fake")) {
+      const running = this.system.owners.running();
+      this.shownBy = running.kind === "client" ? null : running;
+    }
+    this.shown = shown;
   }
 
   IsShown(): boolean {
@@ -598,6 +612,8 @@ export abstract class Region {
       texCoords: null,
       vertexColor: null,
       line: null,
+      owner: this.createdBy,
+      ...(this.shownBy === null ? {} : { shownBy: this.shownBy }),
     };
   }
 }
@@ -679,7 +695,7 @@ export abstract class TextureBase extends LayeredRegion {
   private texelSnappingBias = 0;
   private readonly masks = new Set<MaskTexture>();
 
-  /** The wrap modes and filter mode are checked and kept; nothing reads them back. A wrap mode of true is `REPEAT` and false is `CLAMP`. */
+  /** The filter mode is checked and kept; nothing reads it back. A wrap mode of true is `REPEAT` and false is `CLAMP`. */
   SetTexture(file: unknown, horizWrap?: unknown, vertWrap?: unknown, filterMode?: unknown): boolean {
     const usage = `Usage: ${this.label()}:SetTexture(file [, horizWrap, vertWrap, filterMode])`;
     if (file !== undefined && file !== null && typeof file !== "string" && typeof file !== "number") throw new WidgetError(usage);
@@ -700,7 +716,11 @@ export abstract class TextureBase extends LayeredRegion {
     return this.file;
   }
 
-  /** With `useAtlasSize` true and the atlas size known, the texture is resized to it. Nil clears the atlas. */
+  /**
+   * A known atlas draws its sheet's file with the atlas rectangle as tex
+   * coords, and with `useAtlasSize` true resizes the texture to the atlas.
+   * An unknown atlas keeps only its name. Nil clears the atlas.
+   */
   SetAtlas(atlas: unknown, useAtlasSize?: unknown): void {
     if (atlas === undefined || atlas === null) {
       this.atlas = null;
@@ -708,13 +728,17 @@ export abstract class TextureBase extends LayeredRegion {
       return;
     }
     if (typeof atlas !== "string") throw new WidgetError(`Usage: ${this.label()}:SetAtlas(atlas [, useAtlasSize])`);
+    const known = this.system.textures.atlas(atlas);
     this.atlas = atlas;
-    this.file = null;
+    this.file = known?.file ?? null;
     this.color = null;
-    const size = luaTruthy(useAtlasSize) ? this.system.textures.textureInfo("atlas", atlas) : null;
-    if (size !== null) {
-      this.explicitWidth = size.width;
-      this.explicitHeight = size.height;
+    if (known !== null) {
+      const [left, right, top, bottom] = [known.left / known.sheetWidth, known.right / known.sheetWidth, known.top / known.sheetHeight, known.bottom / known.sheetHeight];
+      this.texCoords = [left, top, left, bottom, right, top, right, bottom];
+      if (luaTruthy(useAtlasSize)) {
+        this.explicitWidth = known.width;
+        this.explicitHeight = known.height;
+      }
     }
     this.system.invalidate();
   }
@@ -832,7 +856,7 @@ export abstract class TextureBase extends LayeredRegion {
   }
 
   private fileSize(): TextureSize | null {
-    return this.file === null ? null : this.system.textures.textureInfo("file", String(this.file));
+    return this.file === null || this.atlas !== null ? null : this.system.textures.textureInfo("file", String(this.file));
   }
 
   protected override intrinsicWidth(): number {
@@ -850,6 +874,13 @@ export abstract class TextureBase extends LayeredRegion {
       atlas: this.atlas,
       colorTexture: this.color === null ? null : { ...this.color },
       texCoords: [...this.texCoords],
+      ...(this.horizTile ? { horizTile: true } : {}),
+      ...(this.vertTile ? { vertTile: true } : {}),
+      ...(this.wrapModes[0] === "CLAMP" ? {} : { horizWrap: this.wrapModes[0] }),
+      ...(this.wrapModes[1] === "CLAMP" ? {} : { vertWrap: this.wrapModes[1] }),
+      ...(this.blendMode === "BLEND" ? {} : { blendMode: this.blendMode }),
+      ...(this.desaturation === 0 ? {} : { desaturation: this.desaturation }),
+      ...(this.rotation === 0 ? {} : { rotation: this.rotation }),
     };
   }
 }
@@ -991,16 +1022,19 @@ export class Line extends TextureBase {
   }
 }
 
+const EMPTY_TEXT_SIZE = 1;
+
 /**
  * Text region. Without an explicit width (or two horizontal anchors) it takes
  * the width of its text; without an explicit height it takes the height of
- * its text laid out at its resolved width. Its font, colour, shadow,
+ * its text laid out at its resolved width. Without text it is one unit wide
+ * and high. Its font, colour, shadow,
  * justification and spacing come from `SetFont` and the other setters, and
  * from its font object for whatever they have not set.
  */
 export class FontString extends LayeredRegion {
-  private readonly style = new FontProperties("CENTER");
-  private text = "";
+  protected readonly style: FontProperties = new FontProperties("CENTER");
+  protected text = "";
   private wordWrap = true;
   private nonSpaceWrap = false;
   private indentedWordWrap = false;
@@ -1207,11 +1241,13 @@ export class FontString extends LayeredRegion {
   }
 
   protected override intrinsicWidth(): number {
-    return this.explicitWidth > 0 ? this.explicitWidth : this.layout(null).width;
+    if (this.explicitWidth > 0) return this.explicitWidth;
+    return this.text === "" ? EMPTY_TEXT_SIZE : this.layout(null).width;
   }
 
   protected override intrinsicHeight(width: number): number {
-    return this.explicitHeight > 0 ? this.explicitHeight : this.layout(width).height;
+    if (this.explicitHeight > 0) return this.explicitHeight;
+    return this.text === "" ? EMPTY_TEXT_SIZE : this.layout(width).height;
   }
 
   GetStringWidth(): number {

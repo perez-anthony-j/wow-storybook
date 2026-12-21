@@ -18,7 +18,7 @@ function u32(value: number): Buffer {
   return buffer;
 }
 
-export function buildDb2(columns: Column[], sections: Section[], recordSize: number, flags = 4): Buffer {
+export function buildDb2(columns: Column[], sections: Section[], recordSize: number, flags = 4, idIndex = 0): Buffer {
   const totalRecords = sections.reduce((sum, section) => sum + section.rows.length, 0);
   const palletValues = columns.flatMap((column) => column.pallet ?? []);
   const header = Buffer.concat([
@@ -34,7 +34,7 @@ export function buildDb2(columns: Column[], sections: Section[], recordSize: num
     u32(0),
     u32(0),
     u32(0),
-    Buffer.from([flags, 0, 0, 0]),
+    Buffer.from([flags, 0, idIndex, 0]),
     u32(columns.length),
     u32(0),
     u32(0),

@@ -334,6 +334,7 @@ export class WidgetBinding implements ScriptHost {
     for (let index = 0; index < subtree.length; index++) subtree.push(...(subtree[index]?.GetChildren() ?? []));
     const before = subtree.map((member) => member.IsVisible());
     const result = action();
+    if (subtree.some((member, index) => member.IsVisible() !== before[index])) this.system.invalidate();
     subtree.forEach((member, index) => {
       const visible = member.IsVisible();
       if (visible === before[index]) return;

@@ -1,9 +1,9 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { access, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer as createViteServer } from "vite";
 import type { ViteDevServer } from "vite";
@@ -17,6 +17,20 @@ const CLIENT_CONTENT_TYPES: Record<string, string> = { ".ttf": "font/ttf", ".png
 const DEFAULT_ENTRY = "/src/entry.ts";
 const CLIENT_CODE_DIRECTORY = join("Interface", "addons");
 const CLIENT_CODE_FILE = /\.(?:lua|xml|toc)$/i;
+const TEXTURE_INDEX_FILE = "texture-index.json";
+const TEXTURES_DIRECTORY = "textures";
+const FILE_DATA_ID = /^\d{1,10}$/;
+const UNSAFE_GAME_PATH = /[\0:]|^\/|(^|\/)\.{0,2}(\/|$)/;
+const EXTENSION = /\.[^./]*$/;
+
+/**
+ * Produces the PNG of a client texture on a cache miss. It is given only file
+ * data IDs that the client data's texture index lists.
+ */
+export interface TextureSource {
+  png(fileDataId: number): Promise<Uint8Array>;
+  close(): Promise<void>;
+}
 
 export interface PreviewServerOptions {
   addonsRoot: string;
@@ -31,6 +45,12 @@ export interface PreviewServerOptions {
   scope?: string;
   /** Extracted client data for one build; served read-only under `/client/`. */
   clientData?: string;
+  /**
+   * Decodes client textures that `clientData` has not cached yet, for the
+   * `/client-texture` route; closed with the server. Without it only cached
+   * textures are served.
+   */
+  textures?: TextureSource;
 }
 
 export interface PreviewServer {
@@ -194,6 +214,114 @@ async function serveClientFile(access: AddonAccess, path: string, response: Serv
   }
 }
 
+type TextureAnswer = Uint8Array | "forbidden" | "missing";
+
+/**
+ * The client's textures as PNG, cached under `textures/` in the client data
+ * at the game path without its extension. A cached file is served without
+ * reading the texture index; a miss is looked up in the index, which is read
+ * once per server, decoded by the source once however many requests ask for
+ * it at the same time, and written into the cache under a temporary name
+ * renamed into place. Paths that would read or write outside the client data
+ * are forbidden.
+ */
+class ClientTextures {
+  private readonly clientData: string;
+  private readonly source: TextureSource | undefined;
+  private readonly root: string;
+  private readonly realScope: Promise<string>;
+  private index: Promise<{ byPath: ReadonlyMap<string, number>; byId: ReadonlyMap<number, string> }> | null = null;
+  private readonly pending = new Map<string, Promise<TextureAnswer>>();
+
+  constructor(clientData: string, source: TextureSource | undefined) {
+    this.clientData = clientData;
+    this.source = source;
+    this.root = resolve(clientData, TEXTURES_DIRECTORY);
+    this.realScope = realpath(clientData);
+  }
+
+  async byPath(spelled: string): Promise<TextureAnswer> {
+    const key = textureKey(spelled);
+    if (key === null) return FORBIDDEN;
+    const cached = await this.cached(key);
+    if (cached !== "missing") return cached;
+    const id = (await this.loadIndex()).byPath.get(`${key}.blp`);
+    return id === undefined ? "missing" : this.decode(key, id);
+  }
+
+  async byId(id: number): Promise<TextureAnswer> {
+    const path = (await this.loadIndex()).byId.get(id);
+    if (path === undefined) return "missing";
+    const key = textureKey(path);
+    if (key === null) return FORBIDDEN;
+    const cached = await this.cached(key);
+    return cached === "missing" ? this.decode(key, id) : cached;
+  }
+
+  close(): Promise<void> {
+    return this.source?.close() ?? Promise.resolve();
+  }
+
+  private loadIndex() {
+    this.index ??= readFile(join(this.clientData, TEXTURE_INDEX_FILE), "utf8").then((text) => {
+      const entries = Object.entries(JSON.parse(text) as Record<string, number>);
+      return { byPath: new Map(entries), byId: new Map(entries.map(([path, id]) => [id, path])) };
+    });
+    return this.index;
+  }
+
+  private file(key: string): string {
+    return join(this.root, `${key}.png`);
+  }
+
+  private async cached(key: string): Promise<TextureAnswer> {
+    const real = await realpath(this.file(key)).catch(() => null);
+    if (real === null) return "missing";
+    if (!isWithin(await this.realScope, real)) return FORBIDDEN;
+    return readFile(real);
+  }
+
+  private decode(key: string, id: number): Promise<TextureAnswer> {
+    const { source } = this;
+    if (source === undefined) return Promise.resolve("missing");
+    const running = this.pending.get(key);
+    if (running !== undefined) return running;
+    const work = this.write(key, id, source).finally(() => this.pending.delete(key));
+    this.pending.set(key, work);
+    return work;
+  }
+
+  private async write(key: string, id: number, source: TextureSource): Promise<TextureAnswer> {
+    const file = this.file(key);
+    let existing = dirname(file);
+    while (!(await access(existing).then(() => true, () => false))) existing = dirname(existing);
+    if (!isWithin(await this.realScope, await realpath(existing))) return FORBIDDEN;
+    const png = await source.png(id);
+    await mkdir(dirname(file), { recursive: true });
+    const partial = `${file}.${process.pid}-${randomBytes(6).toString("hex")}.partial`;
+    await writeFile(partial, png, { flag: "wx" });
+    await rename(partial, file).catch(async (error: unknown) => {
+      await rm(partial, { force: true });
+      throw error;
+    });
+    return png;
+  }
+}
+
+/** The lower-case game path of a texture name without its extension, or null when it could leave the textures directory. */
+function textureKey(spelled: string): string | null {
+  const path = spelled.replaceAll("\\", "/").toLowerCase();
+  return path === "" || UNSAFE_GAME_PATH.test(path) ? null : path.replace(EXTENSION, "");
+}
+
+async function serveClientTexture(answer: Promise<TextureAnswer>, response: ServerResponse): Promise<void> {
+  const png = await answer.catch((error: unknown) => new Error(`texture unavailable: ${error instanceof Error ? error.message : String(error)}`));
+  if (png instanceof Error) return send(response, 502, png.message);
+  if (png === FORBIDDEN) return send(response, 403, FORBIDDEN);
+  if (png === "missing") return send(response, 404, "not found");
+  send(response, 200, Buffer.from(png.buffer, png.byteOffset, png.byteLength), "image/png");
+}
+
 function matchesToken(given: string, token: string): boolean {
   const left = Buffer.from(given);
   const right = Buffer.from(token);
@@ -215,12 +343,14 @@ function decodePath(encoded: string): string | null {
  * ships. `/client/<path>?token=` serves files from `clientData`, and
  * `/client-tocs` and `/client-bundle?addons=<folder>,<folder>` serve the
  * client's own addons from it in one response each (see {@link ClientCode}),
- * under the `__client__/` prefix.
+ * under the `__client__/` prefix. `/client-texture?path=<game path>` and
+ * `/client-texture?id=<file data ID>` serve a client texture as PNG (see
+ * {@link ClientTextures}).
  * Vite transpiles the workspace's TypeScript and resolves the wasm asset
  * on demand, so no build step has to run before a preview. It binds to
  * 127.0.0.1, refuses other Host headers, and requires the returned `token`
- * in the `x-preview-token` header on the addon and client code routes and
- * in the query string on the client route.
+ * in the `x-preview-token` header on the addon, client code and client
+ * texture routes and in the query string on the client route.
  */
 export async function startPreviewServer(options: PreviewServerOptions): Promise<PreviewServer> {
   const root = resolve(options.addonsRoot);
@@ -235,6 +365,7 @@ export async function startPreviewServer(options: PreviewServerOptions): Promise
   const client: AddonAccess | null =
     options.clientData === undefined ? null : { root: resolve(options.clientData), realScopes: [await realpath(options.clientData)], prefix: "" };
   const clientCode = options.clientData === undefined ? null : new ClientCode(options.clientData);
+  const clientTextures = options.clientData === undefined ? null : new ClientTextures(options.clientData, options.textures);
   const route = (path: string): [AddonAccess, string] =>
     path === SHIPPED_FAKES_DIRECTORY || path.startsWith(fakes.prefix) ? [fakes, path.slice(fakes.prefix.length)] : [access, path];
   const token = randomBytes(32).toString("hex");
@@ -265,6 +396,14 @@ export async function startPreviewServer(options: PreviewServerOptions): Promise
       const folders = (url.searchParams.get("addons") ?? "").split(",");
       return serveClientCode(rawPath === "/client-tocs" ? clientCode.tocs() : clientCode.bundle(folders), response);
     }
+    if (rawPath === "/client-texture") {
+      if (!matchesToken(String(request.headers["x-preview-token"] ?? ""), token)) return send(response, 403, FORBIDDEN);
+      if (clientTextures === null) return send(response, 404, "not found");
+      const [path, id] = [url.searchParams.get("path"), url.searchParams.get("id")];
+      if (path !== null) return serveClientTexture(clientTextures.byPath(path), response);
+      if (id !== null && FILE_DATA_ID.test(id)) return serveClientTexture(clientTextures.byId(Number(id)), response);
+      return send(response, 403, FORBIDDEN);
+    }
     const isFile = rawPath.startsWith("/addons/");
     if (isFile || rawPath === "/addons-list") {
       if (!matchesToken(String(request.headers["x-preview-token"] ?? ""), token)) return send(response, 403, FORBIDDEN);
@@ -289,6 +428,7 @@ export async function startPreviewServer(options: PreviewServerOptions): Promise
     url: `http://127.0.0.1:${port}`,
     token,
     async close() {
+      await (clientTextures?.close() ?? options.textures?.close());
       await vite.close();
       server.closeAllConnections();
       await new Promise<void>((done) => server.close(() => done()));

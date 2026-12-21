@@ -27,6 +27,7 @@ const MANIFEST: Manifest = {
     apiDocUnparsed: 0,
     globalStrings: 10,
     uiColors: 11,
+    atlases: 12,
     unreadable: 0,
   },
   totalBytes: 1234,

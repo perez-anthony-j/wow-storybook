@@ -39,8 +39,9 @@ function readString(data: Buffer, start: number): string {
 /**
  * Reads a WDC5 table into rows. Columns listed in `stringColumns` are
  * returned as strings, the others as numbers. Sections encrypted with a key
- * are skipped. Tables that store IDs in a record column or use an offset map
- * are not supported.
+ * are skipped. A table without an ID list takes each row's ID from the
+ * column the header names as its ID column. Relationship maps are not read,
+ * and tables that use an offset map are not supported.
  */
 export function readDb2(data: Buffer, stringColumns: readonly number[]): Db2Row[] {
   if (data.toString("latin1", 0, 4) !== "WDC5") {
@@ -50,11 +51,13 @@ export function readDb2(data: Buffer, stringColumns: readonly number[]): Db2Row[
   const columnCount = data.readUInt32LE(140);
   const recordSize = data.readUInt32LE(144);
   const flags = data.readUInt16LE(172);
+  const idIndex = data.readUInt16LE(174);
   const storageBytes = data.readUInt32LE(188);
   const sectionCount = data.readUInt32LE(200);
-  if ((flags & OFFSET_MAP_FLAG) !== 0 || (flags & ID_LIST_FLAG) === 0) {
-    throw new Db2FormatError("Only tables with an ID list and fixed-size records are supported");
+  if ((flags & OFFSET_MAP_FLAG) !== 0) {
+    throw new Db2FormatError("Only tables with fixed-size records are supported");
   }
+  const hasIdList = (flags & ID_LIST_FLAG) !== 0;
 
   const sectionsAt = 204;
   const storageAt = sectionsAt + sectionCount * SECTION_HEADER_BYTES + columnCount * 4;
@@ -115,7 +118,7 @@ export function readDb2(data: Buffer, stringColumns: readonly number[]): Db2Row[
         }
         return Number(raw);
       });
-      const id = data.readUInt32LE(idsAt + index * 4);
+      const id = hasIdList ? data.readUInt32LE(idsAt + index * 4) : Number(values[idIndex]);
       sectionRows.set(id, { id, values });
     }
     for (let index = 0; index < copyCount; index += 1) {

@@ -6,18 +6,21 @@ import {
   STORY_FILE_SUFFIX,
   type AddonFiles,
   type ApiDocs,
+  type Atlases,
   type LuaFunctionRef,
   type LuaRuntime,
   type LuaTableRef,
   type LuaValue,
+  type NodeOwner,
   type PreviewResult,
 } from "@wow-storybook/contracts";
 import { PREVIEW_BOOTSTRAP_LUA } from "../binding/bootstrap.ts";
 import { ErrorLog, NotModelledLog, isClientFile } from "../binding/errors.ts";
+import { Ownership } from "../binding/ownership.ts";
 import { Clock } from "../binding/timers.ts";
 import { WidgetBinding, isFunction } from "../binding/widgets.ts";
 import { XmlLoader } from "../binding/xml.ts";
-import { Button, Font, Frame, FrameSystem, WidgetError, type ScreenSize, type TextMeasurer } from "../frames/index.ts";
+import { Button, CLIENT_OWNER, Font, Frame, FrameSystem, WidgetError, type ScreenSize, type TextMeasurer } from "../frames/index.ts";
 import { planXmlLoad, type LoadPlan } from "../xml/index.ts";
 import { apiStubSource } from "./stubs.ts";
 import { clientLoadOrder, dependencyLoadOrder, openAddon, type AddonProblem, type FoundAddon } from "./addons.ts";
@@ -53,6 +56,8 @@ export interface PreviewOptions {
   globalStrings?: Readonly<Record<string, string>>;
   /** The client's UI colours, which `C_UIColor.GetColors` returns. */
   uiColors?: readonly UiColor[];
+  /** The client's atlases by lower-case name; with them `SetAtlas` draws from the atlas sheet and `C_Texture.GetAtlasInfo` returns the client's values. */
+  atlases?: Atlases;
 }
 
 /** One of the client's UI colours: the global name the client gives it and its components. */
@@ -70,6 +75,28 @@ function C_UIColor.GetColors()
     list[index] = { baseTag = entry.baseTag, color = CreateColor(entry.r, entry.g, entry.b, entry.a) }
   end
   return list
+end
+`;
+
+const ATLAS_INFO_LUA = `
+local lookup = ...
+C_Texture = C_Texture or {}
+function C_Texture.GetAtlasInfo(atlas)
+  local file, width, height, rawWidth, rawHeight, left, right, top, bottom, tilesHorizontally, tilesVertically = lookup(atlas)
+  if file == nil then return nil end
+  return {
+    elementName = atlas,
+    width = width,
+    height = height,
+    rawSize = CreateVector2D(rawWidth, rawHeight),
+    leftTexCoord = left,
+    rightTexCoord = right,
+    topTexCoord = top,
+    bottomTexCoord = bottom,
+    tilesHorizontally = tilesHorizontally,
+    tilesVertically = tilesVertically,
+    file = file,
+  }
 end
 `;
 
@@ -97,6 +124,7 @@ interface SourceFile {
 
 interface AddonLoad {
   readonly name: string;
+  readonly folder: string;
   readonly toc: Toc;
   readonly entries: readonly TocEntry[];
 }
@@ -105,6 +133,7 @@ interface KnownAddon {
   readonly name: string;
   readonly toc: Toc;
   readonly client: boolean;
+  readonly owner: NodeOwner;
   loaded: boolean;
 }
 
@@ -136,7 +165,7 @@ async function readTocEntries(files: AddonFiles, directory: AddonDirectory, toc:
 }
 
 async function readAddon(files: AddonFiles, addon: FoundAddon): Promise<AddonLoad> {
-  return { name: addon.name, toc: addon.toc, entries: await readTocEntries(files, addon.directory, addon.toc) };
+  return { name: addon.name, folder: addon.directory.addon, toc: addon.toc, entries: await readTocEntries(files, addon.directory, addon.toc) };
 }
 
 /**
@@ -145,7 +174,8 @@ async function readAddon(files: AddonFiles, addon: FoundAddon): Promise<AddonLoa
  * as it would in the client, then the shipped fakes in path order, then the
  * shipped stand-ins for the client's FrameXML under `__fakes__/FrameXML/`
  * in path order unless `files` holds client addons, then
- * `C_UIColor.GetColors` when `uiColors` is given, then stubs for the
+ * `C_UIColor.GetColors` when `uiColors` is given, then
+ * `C_Texture.GetAtlasInfo` when `atlases` is given, then stubs for the
  * documented API when `apiDocs` is given, then the
  * client's own addons when `files` holds them (see
  * {@link clientLoadOrder}), then `<addon>/stories/fakes/*.lua`, then the
@@ -206,6 +236,7 @@ export async function startPreview(options: PreviewOptions): Promise<PreviewSess
   if (options.globalStrings !== undefined) session.defineGlobalStrings(options.globalStrings);
   session.runFakes(shippedFakes);
   if (options.uiColors !== undefined) session.installUiColors(options.uiColors);
+  if (options.atlases !== undefined) session.installAtlasInfo();
   if (options.apiDocs !== undefined) session.installStubs(options.apiDocs);
   if (clientAddons.length > 0) session.loadClient(client.problems, clientAddons);
   session.runFakes(addonFakes);
@@ -242,6 +273,7 @@ class Session implements PreviewSession {
   private readonly main: KnownAddon;
   private readonly userAddons: KnownAddon[];
   private readonly clientAddons = new Map<string, KnownAddon>();
+  private readonly ownership: Ownership;
   private clientLoaded = false;
 
   constructor(options: PreviewOptions, toc: Toc) {
@@ -251,7 +283,11 @@ class Session implements PreviewSession {
     this.story = options.story;
     this.toc = toc;
     this.savedVariableNames = new Set([...tocList(toc, "SavedVariables"), ...tocList(toc, "SavedVariablesPerCharacter")]);
-    this.frames = new FrameSystem(options.measurer, options.screen ?? DEFAULT_SCREEN);
+    const { atlases } = options;
+    this.frames = new FrameSystem(options.measurer, options.screen ?? DEFAULT_SCREEN, {
+      textureInfo: () => null,
+      atlas: (name) => atlases?.[name.toLowerCase()] ?? null,
+    });
     this.errors = new ErrorLog(lua);
 
     const output = lua.createFunction("print", (line) => {
@@ -260,11 +296,18 @@ class Session implements PreviewSession {
     const report = lua.createFunction("errorhandler", (message, stack) => {
       this.errors.recordMessage(String(message), typeof stack === "string" ? stack : null);
     });
-    const [findSlashCommand, callerStack, capturedPrint] = lua.run(PREVIEW_BOOTSTRAP_LUA, "=preview", [output, report]).values;
-    if (!isFunction(findSlashCommand) || !isFunction(callerStack) || !isFunction(capturedPrint)) throw new Error("preview bootstrap did not return its functions");
+    const [findSlashCommand, callerStack, capturedPrint, callerFiles] = lua.run(PREVIEW_BOOTSTRAP_LUA, "=preview", [output, report]).values;
+    if (!isFunction(findSlashCommand) || !isFunction(callerStack) || !isFunction(capturedPrint) || !isFunction(callerFiles)) {
+      throw new Error("preview bootstrap did not return its functions");
+    }
     this.findSlashCommand = findSlashCommand;
     this.capturedPrint = capturedPrint;
-    this.main = { name: addon, toc, client: false, loaded: false };
+    this.ownership = new Ownership(() => {
+      const files = String(lua.call(callerFiles).values[0] ?? "");
+      return files === "" ? [] : files.split("\n").map((file) => this.errors.resolveFile(file));
+    }, addon);
+    this.frames.owners = this.ownership;
+    this.main = { name: addon, toc, client: false, owner: { kind: "addon", addon }, loaded: false };
     this.userAddons = [this.main];
     this.widgets = new WidgetBinding(lua, this.frames, this.errors, () => String(lua.call(callerStack).values[0] ?? ""));
     this.xml = new XmlLoader(lua, this.widgets, this.errors, this.notModelled);
@@ -314,6 +357,19 @@ class Session implements PreviewSession {
     if (error !== null) throw new Error(`UI colours did not load: ${error.message}`);
   }
 
+  /** Replaces `C_Texture.GetAtlasInfo` with one that answers from the client's atlases and returns nil for a name they do not hold. */
+  installAtlasInfo(): void {
+    const { lua, frames } = this;
+    const lookup = lua.createFunction("lookup", (name) => {
+      const atlas = typeof name === "string" ? frames.textures.atlas(name) : null;
+      if (atlas === null) return null;
+      const { file, width, height, rawWidth, rawHeight, left, right, top, bottom, sheetWidth, sheetHeight, tilesHorizontally, tilesVertically } = atlas;
+      return [file, width, height, rawWidth, rawHeight, left / sheetWidth, right / sheetWidth, top / sheetHeight, bottom / sheetHeight, tilesHorizontally, tilesVertically];
+    });
+    const { error } = lua.run(ATLAS_INFO_LUA, "=atlas info", [lookup]);
+    if (error !== null) throw new Error(`Atlas info did not load: ${error.message}`);
+  }
+
   runFakes(fakes: readonly SourceFile[]): void {
     this.lua.setGlobal("Preview", this.previewTable);
     for (const fake of fakes) this.errors.run("load", fake.source, fake.path);
@@ -341,23 +397,24 @@ class Session implements PreviewSession {
    */
   loadClient(problems: readonly AddonProblem[], addons: readonly AddonLoad[]): void {
     this.clientLoaded = true;
-    this.errors.duringClient(() => {
+    this.ownership.during(CLIENT_OWNER, () => this.errors.duringClient(() => {
       this.recordProblems(problems);
       for (const load of addons) {
-        const known: KnownAddon = { name: load.name, toc: load.toc, client: true, loaded: false };
+        const known: KnownAddon = { name: load.name, toc: load.toc, client: true, owner: CLIENT_OWNER, loaded: false };
         this.clientAddons.set(load.name.toLowerCase(), known);
         this.runAddon(known, load.entries);
       }
       const setPrintHandler = this.lua.getGlobal("setprinthandler");
       if (isFunction(setPrintHandler)) this.errors.call("load", setPrintHandler, [this.capturedPrint]);
-    });
+    }));
   }
 
   loadDependencies(problems: readonly AddonProblem[], addons: readonly AddonLoad[]): void {
     this.recordProblems(problems);
     for (const load of addons) {
-      const known: KnownAddon = { name: load.name, toc: load.toc, client: false, loaded: false };
+      const known: KnownAddon = { name: load.name, toc: load.toc, client: false, owner: { kind: "dependency", addon: load.name }, loaded: false };
       this.userAddons.push(known);
+      this.ownership.addFolder(load.folder, known.owner);
       this.runAddon(known, load.entries);
     }
   }
@@ -400,11 +457,13 @@ class Session implements PreviewSession {
       this.errors.record({ message: `${toc.path}:${line}: ${message}`, file: toc.path, line, call: null, stack: null }, "load");
     }
     const namespace = this.lua.createTable();
-    for (const entry of entries) {
-      if (entry.kind === "lua") this.errors.run("load", entry.source, entry.chunkName, [name, namespace]);
-      else if (entry.kind === "xml") this.xml.run(entry.plan, [name, namespace]);
-      else this.errors.record({ message: `Couldn't open ${entry.chunkName}`, file: entry.chunkName, line: null, call: null, stack: null }, "load");
-    }
+    this.ownership.during(known.owner, () => {
+      for (const entry of entries) {
+        if (entry.kind === "lua") this.errors.run("load", entry.source, entry.chunkName, [name, namespace]);
+        else if (entry.kind === "xml") this.xml.run(entry.plan, [name, namespace]);
+        else this.errors.record({ message: `Couldn't open ${entry.chunkName}`, file: entry.chunkName, line: null, call: null, stack: null }, "load");
+      }
+    });
   }
 
   /** The addon named `name` or, for a number, the user addon at that 1-based index: the previewed addon, then its dependencies. */

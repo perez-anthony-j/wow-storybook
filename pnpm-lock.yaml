@@ -23,6 +23,9 @@ importers:
       '@wow-storybook/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@wow-storybook/extract':
+        specifier: workspace:*
+        version: link:../extract
       '@wow-storybook/renderer':
         specifier: workspace:*
         version: link:../renderer

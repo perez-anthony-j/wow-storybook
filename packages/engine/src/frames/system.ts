@@ -1,4 +1,4 @@
-import { DEFAULT_SCREEN, type FrameNode, type FrameSnapshot } from "@wow-storybook/contracts";
+import { DEFAULT_SCREEN, type Atlas, type FrameNode, type FrameSnapshot, type NodeOwner } from "@wow-storybook/contracts";
 import { optionalString } from "./args.ts";
 import { UnknownFrameTypeError, WidgetError } from "./errors.ts";
 import { Button, CheckButton } from "./button.ts";
@@ -51,6 +51,8 @@ export interface TextureSize {
  */
 export interface TextureInfo {
   textureInfo(kind: TextureKind, name: string): TextureSize | null;
+  /** The client atlas `SetAtlas` names, matched without regard to case, or null when it is not known. */
+  atlas(name: string): Atlas | null;
 }
 
 /**
@@ -65,7 +67,16 @@ export interface ScriptHost {
 
 export const noScripts: ScriptHost = { runScript: () => {}, regionNamed: () => {} };
 
-export const unknownTextureInfo: TextureInfo = { textureInfo: () => null };
+/** Says whose code is running now, for the owner of a node being created and for who shows a frame. */
+export interface OwnerSource {
+  running(): NodeOwner;
+}
+
+export const CLIENT_OWNER: NodeOwner = { kind: "client", addon: null };
+
+const clientOwners: OwnerSource = { running: () => CLIENT_OWNER };
+
+export const unknownTextureInfo: TextureInfo = { textureInfo: () => null, atlas: () => null };
 
 /**
  * The screen and every frame on it. Layout is solved lazily. Each change
@@ -84,6 +95,8 @@ export class FrameSystem {
   readonly defaultFont: Font;
   /** Where widget events such as `OnClick` and `OnValueChanged` go; replaced by whoever runs the scripts. */
   scripts: ScriptHost = noScripts;
+  /** Who owns each node created from now on; replaced by whoever runs the code. */
+  owners: OwnerSource = clientOwners;
   private layoutVersion = 0;
   private lastId = 0;
   private readonly names = new Map<string, Region>();

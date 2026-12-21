@@ -1,4 +1,10 @@
-import { BlpFormatError } from "./errors.ts";
+/** A texture that is not BLP2 or uses an encoding {@link decodeBlp} does not read. */
+export class BlpFormatError extends Error {
+  constructor(reason: string) {
+    super(`Cannot decode BLP texture: ${reason}`);
+    this.name = "BlpFormatError";
+  }
+}
 
 export interface DecodedBlp {
   width: number;

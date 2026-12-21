@@ -1,6 +1,8 @@
 import {
   API_DOCS_FILE,
+  ATLASES_FILE,
   ApiDocsSchema,
+  AtlasesSchema,
   CLIENT_ADDONS_DIRECTORY,
   GLOBAL_STRINGS_FILE,
   GlobalStringsSchema,
@@ -8,6 +10,7 @@ import {
   UiColorsSchema,
   type AddonFiles,
   type ApiDocs,
+  type Atlases,
   type GlobalStrings,
   type LuaRuntime,
   type PreviewResult,
@@ -29,6 +32,7 @@ export interface RunPreviewOptions {
   apiDocs?: ApiDocs;
   globalStrings?: GlobalStrings;
   uiColors?: readonly UiColor[];
+  atlases?: Atlases;
 }
 
 export type RunPreview = (options: RunPreviewOptions) => Promise<PreviewResult>;
@@ -118,11 +122,12 @@ export async function startPreviewPage(dependencies: PageDependencies, container
       CLIENT_FONT_FILES.map(([family, file]) => ({ family, url: `${window.location.origin}/client/Fonts/${file}?token=${token}` })),
     );
     const { origin } = window.location;
-    const [files, apiDocs, globalStrings, uiColors] = await Promise.all([
+    const [files, apiDocs, globalStrings, uiColors, atlases] = await Promise.all([
       withClientCode(createHttpAddonFiles(origin, token), origin, token),
       fetchClientTable(origin, token, API_DOCS_FILE, ApiDocsSchema),
       fetchClientTable(origin, token, GLOBAL_STRINGS_FILE, GlobalStringsSchema),
       fetchClientTable(origin, token, UI_COLORS_FILE, UiColorsSchema),
+      fetchClientTable(origin, token, ATLASES_FILE, AtlasesSchema),
     ]);
     const result = await dependencies.runPreview({
       lua: await dependencies.createLua(),
@@ -133,6 +138,7 @@ export async function startPreviewPage(dependencies: PageDependencies, container
       ...(apiDocs === null ? {} : { apiDocs }),
       ...(globalStrings === null ? {} : { globalStrings }),
       ...(uiColors === null ? {} : { uiColors }),
+      ...(atlases === null ? {} : { atlases }),
     });
     const textures = await loadTextures(result.snapshot, files, origin, token);
     paintSnapshot(result.snapshot, container, { resolveTexture: (name) => textures.get(name) ?? null, ...dependencies.paint });

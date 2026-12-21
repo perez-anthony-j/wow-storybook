@@ -1,4 +1,4 @@
-import { SHIPPED_FAKES_DIRECTORY } from "@wow-storybook/contracts";
+import { SHIPPED_FAKES_DIRECTORY, type Atlases } from "@wow-storybook/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createLuaRuntime, fakeTextMeasurer, startPreview, type UiColor, type WowLuaRuntime } from "../src/index.ts";
 import { memoryFiles } from "./fixtures/files.ts";
@@ -13,7 +13,7 @@ afterEach(() => {
   lua.close();
 });
 
-function preview(fake: string, core: string, tables: { globalStrings?: Record<string, string>; uiColors?: UiColor[] }) {
+function preview(fake: string, core: string, tables: { globalStrings?: Record<string, string>; uiColors?: UiColor[]; atlases?: Atlases }) {
   return startPreview({
     lua,
     files: memoryFiles({ [`${SHIPPED_FAKES_DIRECTORY}/Fake.lua`]: fake, "MyAddon/MyAddon.toc": "Core.lua", "MyAddon/Core.lua": core }),
@@ -58,5 +58,52 @@ describe("C_UIColor.GetColors", () => {
   it("is not defined without UI colours", async () => {
     const session = await preview("", "print(C_UIColor)", {});
     expect(session.printed).toEqual(["nil"]);
+  });
+});
+
+describe("atlases", () => {
+  const atlases: Atlases = {
+    "checkbox-minimal": {
+      file: 4614134,
+      sheetWidth: 64,
+      sheetHeight: 32,
+      left: 16,
+      right: 40,
+      top: 8,
+      bottom: 20,
+      width: 12,
+      height: 6,
+      rawWidth: 24,
+      rawHeight: 12,
+      tilesHorizontally: true,
+      tilesVertically: false,
+    },
+  };
+  const vector = "function CreateVector2D(x, y) return { x = x, y = y } end";
+
+  it("make C_Texture.GetAtlasInfo return the client's values, nil for an unknown name, and SetAtlas draw from the sheet", async () => {
+    const session = await preview(
+      `${vector}\nC_Texture = { GetAtlasInfo = function() return { width = 32 } end }`,
+      [
+        "local info = C_Texture.GetAtlasInfo('Checkbox-Minimal')",
+        "print(info.elementName, info.width, info.height, info.rawSize.x, info.rawSize.y, info.leftTexCoord, info.rightTexCoord, info.topTexCoord, info.bottomTexCoord, info.tilesHorizontally, info.tilesVertically, info.file)",
+        "print(C_Texture.GetAtlasInfo('nope'))",
+        "local texture = UIParent:CreateTexture()",
+        "texture:SetAtlas('checkbox-minimal', true)",
+        "print(texture:GetTexture(), texture:GetSize())",
+      ].join("\n"),
+      { atlases },
+    );
+    expect(session.result().errors).toEqual([]);
+    expect(session.printed).toEqual(["Checkbox-Minimal 12 6 24 12 0.25 0.625 0.25 0.625 true false 4614134", "nil", "4614134 12 6"]);
+  });
+
+  it("leave the shipped fake and SetAtlas alone when absent", async () => {
+    const session = await preview(
+      `${vector}\nC_Texture = { GetAtlasInfo = function() return { width = 32 } end }`,
+      "local texture = UIParent:CreateTexture()\ntexture:SetAtlas('checkbox-minimal', true)\nprint(C_Texture.GetAtlasInfo('x').width, texture:GetTexture(), texture:GetAtlas())",
+      {},
+    );
+    expect(session.printed).toEqual(["32 nil checkbox-minimal"]);
   });
 });

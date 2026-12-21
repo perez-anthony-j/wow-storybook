@@ -105,7 +105,7 @@ describe("texture painting", () => {
       ].join("\n"),
     );
     const out = join(workDir, "art.png");
-    const result = await runPreviewCommand({ addonDir, out });
+    const result = await runPreviewCommand({ addonDir, out, full: true });
     expect(result.report.errors).toEqual([]);
     const [left, right, placeholder] = await pixelsOf(await readFile(out), [
       [4, 10],
@@ -116,5 +116,30 @@ describe("texture painting", () => {
     expect(right).toEqual(BLUE);
     expect(placeholder).not.toEqual(RED);
     expect(placeholder).not.toEqual(BLUE);
+  }, 120_000);
+
+  it("paints an addon's own uncompressed BLP file", async () => {
+    const addonDir = join(workDir, "Blp");
+    await mkdir(join(addonDir, "Media"), { recursive: true });
+    const blp = Buffer.alloc(1172 + 8);
+    blp.write("BLP2", 0, "latin1");
+    blp.writeUInt32LE(1, 4);
+    blp.writeUInt8(3, 8);
+    blp.writeUInt8(8, 9);
+    blp.writeUInt32LE(2, 12);
+    blp.writeUInt32LE(1, 16);
+    blp.writeUInt32LE(1172, 20);
+    blp.writeUInt32LE(8, 84);
+    Buffer.from([0, 0, 255, 255, 255, 0, 0, 255]).copy(blp, 1172);
+    await writeFile(join(addonDir, "Media", "pair.blp"), blp);
+    await writeFile(join(addonDir, "Blp.toc"), "## Interface: 16001\n## Title: Blp\nBlp.lua\n");
+    await writeFile(
+      join(addonDir, "Blp.lua"),
+      ['local art = UIParent:CreateTexture(nil, "ARTWORK")', "art:SetSize(40, 20)", 'art:SetPoint("TOPLEFT", 0, 0)', 'art:SetTexture("Interface\\\\AddOns\\\\Blp\\\\Media\\\\pair")', ""].join("\n"),
+    );
+    const out = join(workDir, "blp.png");
+    const result = await runPreviewCommand({ addonDir, out, full: true });
+    expect(result.report.errors).toEqual([]);
+    expect(await pixelsOf(await readFile(out), [[4, 10], [36, 10]])).toEqual([RED, BLUE]);
   }, 120_000);
 });

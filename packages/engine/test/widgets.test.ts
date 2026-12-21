@@ -237,6 +237,39 @@ describe("CheckButton", () => {
 });
 
 describe("EditBox", () => {
+  it("has its text region and a hidden cursor texture as its first regions, the text inset by the text insets", async () => {
+    const session = await run(
+      "local e = CreateFrame('EditBox', 'E', UIParent)",
+      "e:SetSize(180, 22)",
+      "e:SetPoint('BOTTOMLEFT', UIParent, 'BOTTOMLEFT', 14, 361)",
+      "e:SetFont('Fonts\\\\FRIZQT__.TTF', 10, '')",
+      "e:SetTextInsets(8, 20, 2, 2)",
+      "local fill = e:CreateTexture(nil, 'BACKGROUND')",
+      "local text, cursor, third = e:GetRegions()",
+      "print(e:GetNumRegions(), text:GetObjectType(), cursor:GetObjectType(), third == fill, cursor:IsShown())",
+      "print(text:GetRect())",
+      "print(cursor:GetRect())",
+      "e:SetText('abc')",
+      "print(text:GetText(), text:GetFont())",
+    );
+    expect(session.printed).toEqual(["3 FontString Texture true false", "22 363 152 18", "22 367 2 10", "abc Fonts\\FRIZQT__.TTF 10 "]);
+    expect(session.result().snapshot.nodes.find((node) => node.name === "E")?.text).toBeNull();
+  });
+
+  it("gives the cursor no rectangle while the box is not visible", async () => {
+    const session = await run(
+      "local e = CreateFrame('EditBox', 'E', UIParent)",
+      "e:SetSize(180, 22)",
+      "e:SetPoint('BOTTOMLEFT', UIParent, 'BOTTOMLEFT', 14, 361)",
+      "e:SetFont('Fonts\\\\FRIZQT__.TTF', 10, '')",
+      "e:Hide()",
+      "local text, cursor = e:GetRegions()",
+      "print(cursor:GetRect())",
+      "print(text:GetRect())",
+    );
+    expect(session.printed).toEqual(["nil", "14 361 180 22"]);
+  });
+
   it("sets and gets text, running OnTextChanged with userInput false and OnTextSet", async () => {
     const session = await run(
       "local e = CreateFrame('EditBox')",
@@ -366,7 +399,7 @@ describe("EditBox", () => {
       "print(e:GetTextColor())",
     );
     expect(session.printed).toEqual(["false nil LEFT", "true 1 2 3 4", "Fonts\\ARIALN.TTF 10 OUTLINE", "1 0.5 0.25 1"]);
-    const node = session.result().snapshot.nodes.find((candidate) => candidate.name === "E");
+    const [node] = nodes(session, "FontString", "E");
     expect(node).toMatchObject({
       text: "abcd",
       font: "Fonts\\ARIALN.TTF",
@@ -376,7 +409,6 @@ describe("EditBox", () => {
       justifyH: "RIGHT",
       stringWidth: 20,
       stringHeight: 10,
-      mouseEnabled: true,
     });
   });
 });
@@ -539,6 +571,19 @@ describe("Slider", () => {
     );
     expect(session.printed).toEqual(["true 45 0", "90"]);
     expect(session.result().errors).toEqual([]);
+  });
+
+  it("gives the thumb no rectangle while the slider is not visible", async () => {
+    const session = await run(
+      ...SLIDER,
+      "s:SetThumbTexture('Interface\\\\Thumb')",
+      "s:GetThumbTexture():SetSize(10, 20)",
+      "s:Hide()",
+      "print(s:GetThumbTexture():GetRect())",
+      "s:Show()",
+      "print(s:GetThumbTexture():GetLeft())",
+    );
+    expect(session.printed).toEqual(["nil", "0"]);
   });
 
   it("refuses to anchor to its own thumb", async () => {

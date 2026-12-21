@@ -15,6 +15,7 @@ const error = {
 const build = () =>
   buildReport({
     addon: "MyAddon",
+    scope: "addon",
     story: "main",
     clientBuild: "11.0.0",
     errors: [error],
@@ -69,6 +70,7 @@ describe("formatReport labels", () => {
     formatReport(
       buildReport({
         addon: "A",
+        scope: "addon",
         story: "s",
         clientBuild: null,
         errors: [],
@@ -97,6 +99,7 @@ describe("formatReport cascades", () => {
   const cascade = formatReport(
     buildReport({
       addon: "A",
+      scope: "addon",
       story: "s",
       clientBuild: null,
       errors: [],
@@ -127,7 +130,7 @@ describe("formatReport cascades", () => {
 describe("formatReport not modelled", () => {
   const entry = (what: string, file: string | null, line: number | null, count = 1) => ({ what, file, line, count });
   const lines = (notModelled: ReturnType<typeof entry>[]): string[] =>
-    formatReport(buildReport({ addon: "A", story: "s", clientBuild: null, errors: [], notModelled, snapshot: snapshot(node(1, {})) })).split("\n");
+    formatReport(buildReport({ addon: "A", story: "s", scope: "addon", clientBuild: null, errors: [], notModelled, snapshot: snapshot(node(1, {})) })).split("\n");
 
   it("prints a section after Clipped, one line per entry with a count when above one", () => {
     const text = lines([entry("<Animations>", "A/X.xml", 4, 3), entry("<Gradient>", "A/Y.xml", 9)]);
@@ -160,7 +163,7 @@ describe("formatReport not modelled", () => {
 describe("formatReport client code", () => {
   const clientError = (message: string, file: string, line: number) => ({ message, file, line, call: null, stack: null, phase: "load" as const });
   const report = (client?: Parameters<typeof buildReport>[0]["client"]) =>
-    buildReport({ addon: "A", story: "s", clientBuild: null, errors: [], notModelled: [], snapshot: snapshot(node(1, {})), ...(client === undefined ? {} : { client }) });
+    buildReport({ addon: "A", story: "s", scope: "addon", clientBuild: null, errors: [], notModelled: [], snapshot: snapshot(node(1, {})), ...(client === undefined ? {} : { client }) });
 
   it("prints a section after Not modelled with the client's errors, the same error once with a count", () => {
     const text = formatReport(
@@ -212,5 +215,72 @@ describe("formatReport client code", () => {
 
   it("prints no section without client code", () => {
     expect(formatReport(report())).not.toContain("Client code");
+  });
+});
+
+describe("addon scope", () => {
+  const CLIENT = { kind: "client" as const, addon: null };
+  const ADDON = { kind: "addon" as const, addon: "MyAddon" };
+  const frame = (id: number, owner: typeof CLIENT | typeof ADDON, overrides: Parameters<typeof node>[1] = {}) => node(id, { owner, strata: "MEDIUM", level: 1, ...overrides });
+  const full = snapshot(
+    frame(1, CLIENT, { name: "UIParent", rect: rect(0, 0, 1000, 800) }),
+    frame(2, CLIENT, { name: "ClientPopup", parentId: 1, visible: false, shown: false }),
+    frame(3, CLIENT, { name: "ClientChat", parentId: 1, rect: rect(0, 0, 400, 400), mouseEnabled: true }),
+    frame(4, CLIENT, { name: "ClientLost", parentId: 1 }),
+    frame(5, ADDON, { name: "Window", parentId: 1, rect: rect(100, 100, 200, 200), mouseEnabled: true }),
+    frame(6, ADDON, { name: "WindowLost", parentId: 5 }),
+    frame(7, CLIENT, { name: "Minimap", parentId: 1, rect: rect(800, 600, 140, 140) }),
+    frame(8, ADDON, { name: "MinimapButton", parentId: 7, rect: rect(800, 600, 30, 30) }),
+  );
+  const input = { addon: "MyAddon", story: "open", clientBuild: null, errors: [], notModelled: [] };
+
+  it("builds the report from the addon's nodes, with the overlaps and unresolved nodes among them, its windows and attached frames", () => {
+    const report = buildReport({ ...input, scope: "addon", snapshot: full });
+    expect(LayoutReportSchema.parse(report)).toEqual(report);
+    expect(report.snapshot.nodes.map((entry) => entry.name)).toEqual(["UIParent", "Window", "WindowLost", "Minimap", "MinimapButton"]);
+    expect(report.scope).toEqual({ kind: "addon", context: [1, 7], leftOut: { client: 3, dependency: 0 } });
+    expect(report.overlaps).toEqual([]);
+    expect(report.unresolved).toEqual([6]);
+    expect(report.windows).toEqual([{ id: 5, rect: rect(92, 92, 216, 216) }]);
+    expect(report.attached).toEqual([8]);
+  });
+
+  it("keeps every node with --full", () => {
+    const report = buildReport({ ...input, scope: "full", snapshot: full });
+    expect(report.snapshot).toEqual(full);
+    expect(report.scope).toEqual({ kind: "full", context: [], leftOut: { client: 0, dependency: 0 } });
+    expect(report.overlaps).toEqual([{ a: 3, b: 5, intersection: rect(100, 100, 200, 200) }]);
+    expect(report.unresolved).toEqual([4, 6]);
+  });
+
+  it("says what was left out, lists the images and attached frames first, and marks context nodes", () => {
+    const report = buildReport({ ...input, scope: "addon", snapshot: full });
+    const lines = formatReport({ ...report, images: [{ path: "out/shot.png", window: 5, rect: rect(92, 92, 216, 216) }] }).split("\n");
+    expect(lines.slice(0, 7)).toEqual([
+      "Layout report: MyAddon / open",
+      "Scope: the addon's frames; 3 client nodes left out (hidden, or not shown by the addon); --full lists every node",
+      "Images (1):",
+      "- out/shot.png: Window 216x216 at 92,92",
+      "Attached to client frames, not in any image (1):",
+      "- MinimapButton (UIParent > Minimap > MinimapButton) 800,600 30x30",
+      "",
+    ]);
+    expect(lines).toContain("UIParent Frame 0,0 1000x800 [client]");
+    expect(lines).toContain("  Minimap Frame 800,600 140x140 [client]");
+    expect(lines).toContain("Frame tree (3 nodes, 1 unresolved):");
+  });
+
+  it("tells the reader to write a story when the addon shows no window", () => {
+    const closed = snapshot(frame(1, CLIENT, { name: "UIParent", rect: rect(0, 0, 1000, 800) }), frame(2, ADDON, { name: "Window", parentId: 1, visible: false, shown: false }));
+    const lines = formatReport({ ...buildReport({ ...input, story: "(none)", scope: "addon", snapshot: closed }), images: [] }).split("\n");
+    expect(lines).toContain(
+      "No window: MyAddon has no visible top-level frame after story (none), so no image was written. Write a story that opens its window (MyAddon/stories/<name>.story.lua, for example calling its slash command with Preview.RunSlashCommand) and pass --story <name>; --full writes the whole screen.",
+    );
+  });
+
+  it("lists the whole-screen image of a full report", () => {
+    const report = buildReport({ ...input, scope: "full", snapshot: full });
+    const lines = formatReport({ ...report, images: [{ path: "shot.png", window: null, rect: rect(0, 0, 1000, 800) }] }).split("\n");
+    expect(lines.slice(1, 4)).toEqual(["Scope: every node (--full)", "Images (1):", "- shot.png: the whole screen 1000x800"]);
   });
 });

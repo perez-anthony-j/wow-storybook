@@ -1,4 +1,15 @@
-import { CLIENT_ADDONS_DIRECTORY, SHIPPED_FAKES_DIRECTORY, type ClientCode, type FrameNode, type LayoutReport, type LuaErrorRecord, type NotModelled, type Rect } from "@wow-storybook/contracts";
+import {
+  CLIENT_ADDONS_DIRECTORY,
+  SHIPPED_FAKES_DIRECTORY,
+  STORY_DIRECTORY,
+  STORY_FILE_SUFFIX,
+  type ClientCode,
+  type FrameNode,
+  type LayoutReport,
+  type LuaErrorRecord,
+  type NotModelled,
+  type Rect,
+} from "@wow-storybook/contracts";
 import { clippedDescendantCounts } from "./analysis.ts";
 
 const MAX_LABEL_TEXT = 40;
@@ -11,6 +22,8 @@ const round = (value: number): number => Math.round(value * 100) / 100;
 
 const formatRect = (rect: Rect): string =>
   `${round(rect.left)},${round(rect.bottom)} ${round(rect.width)}x${round(rect.height)}`;
+
+const formatSize = (rect: Rect): string => `${round(rect.width)}x${round(rect.height)}`;
 
 function plainText(text: string): string {
   const stripped = text
@@ -84,9 +97,27 @@ function formatClientCode(client: ClientCode): string[] {
   ];
 }
 
+function formatScope(report: LayoutReport): string[] {
+  const { scope } = report;
+  if (scope === undefined) return [];
+  if (scope.kind === "full") return ["Scope: every node (--full)"];
+  const { client, dependency } = scope.leftOut;
+  const dependencies = dependency === 0 ? "" : `, ${counted(dependency, "hidden dependency node")}`;
+  return [`Scope: the addon's frames; ${counted(client, "client node")} left out (hidden, or not shown by the addon)${dependencies}; --full lists every node`];
+}
+
+function noWindow(report: LayoutReport): string {
+  const story = `${report.addon}/${STORY_DIRECTORY}/<name>${STORY_FILE_SUFFIX}`;
+  return (
+    `No window: ${report.addon} has no visible top-level frame after story ${report.story}, so no image was written. ` +
+    `Write a story that opens its window (${story}, for example calling its slash command with Preview.RunSlashCommand) and pass --story <name>; --full writes the whole screen.`
+  );
+}
+
 /**
- * Renders a report as compact plain text: errors, overlaps, clipping, what
- * is not modelled, the most frequent of the client code's own errors when
+ * Renders a report as compact plain text: what it covers, the images
+ * written and the addon's frames attached to client frames, then errors,
+ * overlaps, clipping, what is not modelled, the most frequent of the client code's own errors when
  * it was loaded and every one of them that addon code led to, with the
  * addon line it came from, then the frame tree.
  */
@@ -122,6 +153,25 @@ export function formatReport(report: LayoutReport): string {
 
   const lines: string[] = [`Layout report: ${report.addon} / ${report.story}`];
   if (report.clientBuild !== null) lines.push(`Client build: ${report.clientBuild}`);
+  lines.push(...formatScope(report));
+  const addonScope = report.scope?.kind === "addon";
+  if (report.images !== undefined) {
+    if (report.images.length === 0 && addonScope) lines.push(noWindow(report));
+    else lines.push(`Images (${report.images.length}):`);
+    for (const image of report.images) {
+      const window = image.window === null ? undefined : nodes.get(image.window);
+      const where = `${formatSize(image.rect)} at ${round(image.rect.left)},${round(image.rect.bottom)}`;
+      lines.push(image.window === null ? `- ${image.path}: the whole screen ${formatSize(image.rect)}` : `- ${image.path}: ${window === undefined ? `#${image.window}` : label(window)} ${where}`);
+    }
+  }
+  const attached = addonScope ? (report.attached ?? []) : [];
+  if (attached.length > 0) {
+    lines.push(`Attached to client frames, not in any image (${attached.length}):`);
+    for (const id of attached) {
+      const rect = nodes.get(id)?.rect ?? null;
+      lines.push(`- ${describe(id)} ${rect === null ? "no rect" : formatRect(rect)}`);
+    }
+  }
 
   lines.push("", `Errors (${report.errors.length}):`);
   lines.push(...report.errors.map(formatError));
@@ -145,17 +195,19 @@ export function formatReport(report: LayoutReport): string {
 
   if (report.client !== undefined) lines.push("", ...formatClientCode(report.client));
 
-  lines.push("", `Frame tree (${report.snapshot.nodes.length} nodes, ${report.unresolved.length} unresolved):`);
+  const context = new Set(report.scope?.context ?? []);
+  const owned = (node: FrameNode): string => (!context.has(node.id) ? "" : node.owner?.kind === "dependency" ? " [dependency]" : " [client]");
+  lines.push("", `Frame tree (${report.snapshot.nodes.length - context.size} nodes, ${report.unresolved.length} unresolved):`);
   const walk = (node: FrameNode, depth: number): void => {
     const indent = "  ".repeat(depth);
     if (!node.visible) {
-      lines.push(`${indent}${label(node)} ${node.objectType} [hidden, ${countSubtree(node)} nodes]`);
+      lines.push(`${indent}${label(node)} ${node.objectType} [hidden, ${countSubtree(node)} nodes]${owned(node)}`);
       return;
     }
     const rect = node.rect === null ? "no rect" : formatRect(node.rect);
     const below = unresolved.has(node.id) ? countUnresolvedBelow(node) : 0;
     const marker = !unresolved.has(node.id) ? "" : below === 0 ? " [unresolved]" : ` [unresolved, ${plural(below)} also without a rect]`;
-    lines.push(`${indent}${label(node)} ${node.objectType} ${rect}${marker}`);
+    lines.push(`${indent}${label(node)} ${node.objectType} ${rect}${marker}${owned(node)}`);
     for (const child of children.get(node.id) ?? []) walk(child, depth + 1);
   };
   for (const root of children.get(null) ?? []) walk(root, 0);

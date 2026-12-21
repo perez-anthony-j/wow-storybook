@@ -69,6 +69,20 @@ export const LineGeometrySchema = z.object({
 });
 export type LineGeometry = z.infer<typeof LineGeometrySchema>;
 
+/**
+ * Whose code created a node, or showed it. `client` is the client's own
+ * code and the engine itself, `fake` a shipped fake or one of the addon's
+ * `stories/fakes`, `story` the story script, `addon` the previewed addon
+ * (libraries embedded in its folder included) and `dependency` an addon it
+ * depends on. `addon` names the addon for `addon` and `dependency`, and is
+ * null otherwise.
+ */
+export const NodeOwnerSchema = z.object({
+  kind: z.enum(["client", "fake", "story", "dependency", "addon"]),
+  addon: z.string().nullable(),
+});
+export type NodeOwner = z.infer<typeof NodeOwnerSchema>;
+
 export const BlendModeSchema = z.enum(["DISABLE", "BLEND", "ALPHAKEY", "ADD", "MOD"]);
 export type BlendMode = z.infer<typeof BlendModeSchema>;
 
@@ -81,8 +95,10 @@ export type WrapMode = z.infer<typeof WrapModeSchema>;
  * `shown` is the node's own flag; `visible` also requires every ancestor to
  * be shown. `objectType` is the client's `GetObjectType()` value. `alpha` is
  * the effective alpha, already multiplied through the ancestors. A texture
- * has at most one of `texture` (file path), `atlas` (atlas name) and
- * `colorTexture` (solid colour). For a FontString, `font` and `fontFlags` are
+ * has at most one of `texture` (file path or file data ID), `atlas` (atlas
+ * name) and `colorTexture` (solid colour), except that an atlas the client
+ * data holds also sets `texture` to its sheet's file data ID and
+ * `texCoords` to its rectangle. For a FontString, `font` and `fontFlags` are
  * the path and flags given to `SetFont`, and `stringWidth` and `stringHeight`
  * are the size of the rendered text in screen UI units, which can be smaller
  * than `rect`. `texCoords` is the eight-value form in the
@@ -91,6 +107,15 @@ export type WrapMode = z.infer<typeof WrapModeSchema>;
  * wrap modes given to `SetTexture`, `GetBlendMode`, `GetDesaturation` and
  * `GetRotation` (radians, counter-clockwise) report; absent means the
  * client default: no tiling, `CLAMP`, `BLEND`, 0 and 0.
+ *
+ * `owner` is whose code was running when the node was created: of the code
+ * on the Lua call stack and the addon whose files the host was loading, the
+ * highest ranked, in the order addon, dependency (the innermost of
+ * several), story, fake, client. A node created by client code alone
+ * takes its parent's owner when that is not `client`. Reparenting does not
+ * change it. `shownBy` is set on a `client` or `fake` frame whose shown
+ * flag was last turned on by non-client code, and names that code. Both are
+ * absent in snapshots from producers that do not record them.
  */
 export const FrameNodeSchema = z.object({
   id: z.number().int(),
@@ -133,6 +158,8 @@ export const FrameNodeSchema = z.object({
   blendMode: BlendModeSchema.optional(),
   desaturation: z.number().optional(),
   rotation: z.number().optional(),
+  owner: NodeOwnerSchema.optional(),
+  shownBy: NodeOwnerSchema.optional(),
 });
 export type FrameNode = z.infer<typeof FrameNodeSchema>;
 
@@ -196,8 +223,49 @@ export const ClippedSchema = z.object({
 export type Clipped = z.infer<typeof ClippedSchema>;
 
 /**
+ * A top-level window of the previewed addon: a visible frame that the
+ * addon or its story created, or a client frame such code showed, whose
+ * parent is UIParent or none. `rect` is the area its image covers: the
+ * frame and its visible descendants, each cut to its clipping ancestors,
+ * plus a margin, held to the screen.
+ */
+export const PreviewWindowSchema = z.object({
+  id: z.number().int(),
+  rect: RectSchema,
+});
+export type PreviewWindow = z.infer<typeof PreviewWindowSchema>;
+
+/** One image the preview wrote, of the window `window`, or of the whole screen when it is null. */
+export const PreviewImageSchema = z.object({
+  path: z.string(),
+  window: z.number().int().nullable(),
+  rect: RectSchema,
+});
+export type PreviewImage = z.infer<typeof PreviewImageSchema>;
+
+/**
+ * Which nodes a report covers. With `kind` "addon" the snapshot holds the
+ * nodes the previewed addon and its story created, the visible nodes of its
+ * dependencies, and the visible client nodes that such code showed or that
+ * sit inside such a frame, plus the ancestors of all of these, whose ids
+ * are in `context`; `leftOut` counts the nodes left out by owner, fakes
+ * counting as client. With "full" the snapshot holds every node.
+ */
+export const ReportScopeSchema = z.object({
+  kind: z.enum(["addon", "full"]),
+  context: z.array(z.number().int()),
+  leftOut: z.object({ client: z.number().int(), dependency: z.number().int() }),
+});
+export type ReportScope = z.infer<typeof ReportScopeSchema>;
+
+/**
  * What the agent command returns alongside the screenshot. `clippedBy` is
  * null when a node extends past the screen rather than a clipping ancestor.
+ * `windows` are the addon's top-level windows, largest first, and
+ * `attached` the visible frames the addon created whose parent is a client
+ * frame other than UIParent, such as a minimap button; `images` are the
+ * image files written. Overlaps, clipped and unresolved nodes are those of
+ * `scope`.
  */
 export const LayoutReportSchema = z.object({
   schemaVersion: z.literal(1),
@@ -211,6 +279,10 @@ export const LayoutReportSchema = z.object({
   errors: z.array(LuaErrorSchema),
   notModelled: z.array(NotModelledSchema),
   client: ClientCodeSchema.optional(),
+  scope: ReportScopeSchema.optional(),
+  windows: z.array(PreviewWindowSchema).optional(),
+  attached: z.array(z.number().int()).optional(),
+  images: z.array(PreviewImageSchema).optional(),
 });
 export type LayoutReport = z.infer<typeof LayoutReportSchema>;
 
@@ -339,3 +411,4 @@ export const PreviewResultSchema = z.object({
 export type PreviewResult = z.infer<typeof PreviewResultSchema>;
 export * from "./apiDocs.ts";
 export * from "./clientTables.ts";
+export * from "./blp.ts";

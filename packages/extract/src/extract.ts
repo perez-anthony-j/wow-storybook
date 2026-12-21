@@ -1,8 +1,9 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { API_DOCS_FILE, GLOBAL_STRINGS_FILE, UI_COLORS_FILE } from "@wow-storybook/contracts";
+import { API_DOCS_FILE, ATLASES_FILE, GLOBAL_STRINGS_FILE, UI_COLORS_FILE } from "@wow-storybook/contracts";
 import { dirname, join } from "node:path";
 import { parseApiDocs } from "./api-docs.ts";
 import { parseApiDocumentation } from "./api-names.ts";
+import { UI_TEXTURE_ATLAS_FILE_ID, UI_TEXTURE_ATLAS_MEMBER_FILE_ID, parseAtlases } from "./atlases.ts";
 import { replaceDirectory } from "./atomic.ts";
 import { parseBuildInfo } from "./build-info.ts";
 import { ArchiveReader, READER_NAME } from "./casc.ts";
@@ -146,6 +147,16 @@ export async function extractClientData(options: ExtractOptions): Promise<Manife
     }
     const uiColors = parseUiColors(uiColorsData);
     await writeInto(staged, UI_COLORS_FILE, JSON.stringify(uiColors));
+    const atlasData = reader.read(UI_TEXTURE_ATLAS_FILE_ID);
+    if (atlasData === null) {
+      throw new ClientTableUnavailableError("UiTextureAtlas.db2", UI_TEXTURE_ATLAS_FILE_ID);
+    }
+    const memberData = reader.read(UI_TEXTURE_ATLAS_MEMBER_FILE_ID);
+    if (memberData === null) {
+      throw new ClientTableUnavailableError("UiTextureAtlasMember.db2", UI_TEXTURE_ATLAS_MEMBER_FILE_ID);
+    }
+    const atlases = parseAtlases(atlasData, memberData);
+    await writeInto(staged, ATLASES_FILE, JSON.stringify(atlases));
     await writeInto(staged, TEXTURE_INDEX_FILE, JSON.stringify(textureIndex));
 
     const manifest: Manifest = {
@@ -170,6 +181,7 @@ export async function extractClientData(options: ExtractOptions): Promise<Manife
         apiDocUnparsed: apiDocs.unparsed,
         globalStrings: Object.keys(globalStrings).length,
         uiColors: uiColors.length,
+        atlases: Object.keys(atlases).length,
         unreadable,
       },
       totalBytes,

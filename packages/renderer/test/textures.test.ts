@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { locateTexture } from "../src/textures.ts";
 import type { TextureLookup } from "../src/textures.ts";
 
-function lookup(addonFiles: Record<string, string[]>, fileIds: Record<number, string> = {}): TextureLookup & { listed: string[] } {
+function lookup(addonFiles: Record<string, string[]>): TextureLookup & { listed: string[] } {
   const listed: string[] = [];
   return {
     listed,
@@ -10,28 +10,23 @@ function lookup(addonFiles: Record<string, string[]>, fileIds: Record<number, st
       listed.push(folder);
       return addonFiles[folder] ?? [];
     },
-    fileIdPath: async (id) => fileIds[id] ?? null,
   };
 }
 
 describe("locateTexture", () => {
-  it("maps a client path to its extracted PNG, without regard to case, slashes or extension", async () => {
+  it("leaves a client path to the server with forward slashes", async () => {
     const files = lookup({});
     expect(await locateTexture("Interface\\Icons\\INV_Misc_QuestionMark", files)).toEqual({
       kind: "client",
-      path: "textures/interface/icons/inv_misc_questionmark.png",
-    });
-    expect(await locateTexture("interface/buttons/UI-CheckBox-Up.blp", files)).toEqual({
-      kind: "client",
-      path: "textures/interface/buttons/ui-checkbox-up.png",
+      path: "Interface/Icons/INV_Misc_QuestionMark",
     });
     expect(files.listed).toEqual([]);
   });
 
-  it("maps a file data ID through the texture index to its extracted PNG", async () => {
-    const files = lookup({}, { 136430: "interface/minimap/minimap-trackingborder.blp" });
-    expect(await locateTexture("136430", files)).toEqual({ kind: "client", path: "textures/interface/minimap/minimap-trackingborder.png" });
-    expect(await locateTexture("999", files)).toBeNull();
+  it("leaves a file data ID to the server", async () => {
+    const files = lookup({});
+    expect(await locateTexture("136430", files)).toEqual({ kind: "clientId", id: 136430 });
+    expect(files.listed).toEqual([]);
   });
 
   it("finds an addon's own file in its folder listing without regard to case", async () => {
@@ -54,7 +49,7 @@ describe("locateTexture", () => {
     const files = lookup({});
     expect(await locateTexture("Interface\\AddOns\\Blizzard_Collections\\Art\\Frame", files)).toEqual({
       kind: "client",
-      path: "textures/interface/addons/blizzard_collections/art/frame.png",
+      path: "Interface/AddOns/Blizzard_Collections/Art/Frame",
     });
   });
 });

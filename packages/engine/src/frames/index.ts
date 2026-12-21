@@ -25,7 +25,7 @@ export {
   type RectResult,
   type ScreenRect,
 } from "./region.ts";
-export { FrameSystem, noScripts, unknownTextureInfo, type ScreenSize, type ScriptHost, type TextureInfo, type TextureKind, type TextureSize } from "./system.ts";
+export { CLIENT_OWNER, FrameSystem, noScripts, unknownTextureInfo, type OwnerSource, type ScreenSize, type ScriptHost, type TextureInfo, type TextureKind, type TextureSize } from "./system.ts";
 export {
   fakeTextMeasurer,
   layoutText,

@@ -26,6 +26,15 @@ describe("FontString sizing", () => {
     expect(label.GetHeight()).toBe(22);
   });
 
+  it("is one unit wide and high without text, keeping an explicit width", () => {
+    const label = fontString("");
+    expect(label.GetSize()).toEqual([1, 1]);
+    expect([label.GetStringWidth(), label.GetStringHeight()]).toEqual([0, 0]);
+    label.SetWidth(50);
+    label.SetPoint("BOTTOMLEFT", 10, 10);
+    expect(label.GetRect()).toEqual([10, 10, 50, 1]);
+  });
+
   it("wraps to an explicit width and takes the wrapped height", () => {
     const label = fontString("aaaa bbbb cccc");
     label.SetWidth(50);

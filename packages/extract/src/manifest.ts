@@ -27,6 +27,7 @@ export interface Manifest {
     apiDocUnparsed: number;
     globalStrings: number;
     uiColors: number;
+    atlases: number;
     unreadable: number;
   };
   totalBytes: number;

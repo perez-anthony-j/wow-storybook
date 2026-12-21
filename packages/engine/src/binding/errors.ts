@@ -62,6 +62,7 @@ export class ErrorLog {
   readonly clientRecords: LuaErrorRecord[] = [];
   private readonly lua: LuaRuntime;
   private readonly sources = new Map<string, string>();
+  private readonly resolved = new Map<string, string>();
   private current: Phase = "load";
   private inClient = false;
 
@@ -126,10 +127,17 @@ export class ErrorLog {
     return result;
   }
 
-  private resolveFile(file: string): string {
+  /** `file` as a traceback names it, with a chunk name shortened to `...<tail>` replaced by the full name of a chunk run so far that ends in that tail. */
+  resolveFile(file: string): string {
     if (!file.startsWith("...")) return file;
+    const known = this.resolved.get(file);
+    if (known !== undefined) return known;
     const tail = file.slice(3);
-    for (const name of this.sources.keys()) if (name.endsWith(tail)) return name;
+    for (const name of this.sources.keys()) {
+      if (!name.endsWith(tail)) continue;
+      this.resolved.set(file, name);
+      return name;
+    }
     return file;
   }
 

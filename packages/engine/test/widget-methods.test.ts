@@ -486,8 +486,10 @@ describe("EditBox settings", () => {
 
   it("shows a password box's text as one * per character", async () => {
     const session = await run(["local e = CreateFrame('EditBox', 'Secret', UIParent)", "e:SetFont('Fonts\\\\FRIZQT__.TTF', 10, '')", "e:SetText('abc')", "e:SetPassword(true)"]);
-    const node = session.frames.snapshot().nodes.find((candidate) => candidate.name === "Secret");
-    expect(node?.text).toBe("***");
+    const { nodes } = session.frames.snapshot();
+    const box = nodes.find((candidate) => candidate.name === "Secret");
+    const text = nodes.find((candidate) => candidate.parentId === box?.id && candidate.objectType === "FontString");
+    expect(text?.text).toBe("***");
     expect(lua.run("return Secret:GetText()", "=t").values).toEqual(["abc"]);
   });
 

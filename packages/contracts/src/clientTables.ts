@@ -16,3 +16,32 @@ export const UiColorSchema = z.object({
 export type UiColor = z.infer<typeof UiColorSchema>;
 
 export const UiColorsSchema = z.array(UiColorSchema);
+
+export const ATLASES_FILE = "atlases.json";
+
+/**
+ * One texture atlas: the file data ID and pixel size of the sheet it is cut
+ * from, its pixel rectangle on that sheet, its size in UI units (`width`,
+ * `height`, which `SetAtlas` with `useAtlasSize` applies), its size in sheet
+ * pixels, and whether it tiles along each axis.
+ */
+export const AtlasSchema = z.object({
+  file: z.number().int(),
+  sheetWidth: z.number(),
+  sheetHeight: z.number(),
+  left: z.number(),
+  right: z.number(),
+  top: z.number(),
+  bottom: z.number(),
+  width: z.number(),
+  height: z.number(),
+  rawWidth: z.number(),
+  rawHeight: z.number(),
+  tilesHorizontally: z.boolean(),
+  tilesVertically: z.boolean(),
+});
+export type Atlas = z.infer<typeof AtlasSchema>;
+
+/** The client's atlases keyed by lower-case name. */
+export const AtlasesSchema = z.record(z.string(), AtlasSchema);
+export type Atlases = z.infer<typeof AtlasesSchema>;

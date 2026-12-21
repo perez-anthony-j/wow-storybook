@@ -20,6 +20,20 @@ export class ProductNotFoundError extends Error {
   }
 }
 
+export class InstallMismatchError extends Error {
+  readonly product: string;
+  readonly expected: string;
+  readonly found: string;
+
+  constructor(product: string, expected: string, found: string) {
+    super(`The install holds ${product} build ${found}, but the client data is for build ${expected}. Run the extract command again.`);
+    this.name = "InstallMismatchError";
+    this.product = product;
+    this.expected = expected;
+    this.found = found;
+  }
+}
+
 export class ArchiveReaderError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
@@ -44,13 +58,6 @@ export class TextureUnavailableError extends Error {
     super(`Texture ${texturePath} is unavailable: ${reason}`);
     this.name = "TextureUnavailableError";
     this.texturePath = texturePath;
-  }
-}
-
-export class BlpFormatError extends Error {
-  constructor(reason: string) {
-    super(`Cannot decode BLP texture: ${reason}`);
-    this.name = "BlpFormatError";
   }
 }
 

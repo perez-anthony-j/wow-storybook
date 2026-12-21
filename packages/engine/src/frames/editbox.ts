@@ -1,17 +1,34 @@
-import type { FrameNode } from "@wow-storybook/contracts";
 import { checkNumber, luaTruthy, optionalNumber, type ColorResult } from "./args.ts";
 import { WidgetError } from "./errors.ts";
 import { FontProperties } from "./font.ts";
 import type { Font } from "./fontobject.ts";
 import { FRAME_TYPES, Frame } from "./frame.ts";
-import { objectTypes, type ObjectTypes } from "./region.ts";
-import { layoutText } from "./text.ts";
+import { FontString, Texture, objectTypes, type ObjectTypes, type ScreenRect } from "./region.ts";
+import type { FrameSystem } from "./system.ts";
 
 const EDIT_BOX_TYPES = objectTypes(FRAME_TYPES, "EditBox");
 const ARROW_KEYS = new Set(["LEFT", "RIGHT", "UP", "DOWN"]);
+const CURSOR_WIDTH = 2;
+
+class EditBoxText extends FontString {
+  protected override readonly style: FontProperties;
+
+  constructor(system: FrameSystem, box: EditBox, style: FontProperties) {
+    super(system, null, box, "OVERLAY", 0);
+    this.style = style;
+  }
+
+  display(text: string): void {
+    this.text = text;
+    this.system.invalidate();
+  }
+}
 
 /**
- * A text field. The cursor and the highlighted range count characters, not
+ * A text field. Its first two regions are built in: the FontString that
+ * shows its text, inset from the box by the text insets, and the cursor, a
+ * hidden Texture as tall as the font, without a rectangle while the box is
+ * not visible. The cursor and the highlighted range count characters, not
  * bytes. `SetText` and `Insert` run `OnTextChanged` with `userInput` false,
  * typing and the editing keys with it true. A cursor move runs
  * `OnCursorChanged` with the cursor's offset from the top-left of the text,
@@ -32,6 +49,45 @@ export class EditBox extends Frame {
   private indentedWordWrap = false;
   private insets: readonly [left: number, right: number, top: number, bottom: number] = [0, 0, 0, 0];
   private readonly style = new FontProperties("LEFT");
+  private readonly display: EditBoxText;
+
+  constructor(system: FrameSystem, name: string | null, parent: Frame | null) {
+    super(system, name, parent);
+    this.display = new EditBoxText(system, this, this.style);
+    this.display.SetWordWrap(false);
+    this.placeText();
+    const cursor = new Texture(system, null, this, "OVERLAY", 0);
+    cursor.Hide();
+    cursor.placeWith(this.display, () => this.cursorRect());
+  }
+
+  private placeText(): void {
+    const [left, right, top, bottom] = this.insets;
+    this.display.ClearAllPoints();
+    this.display.SetPoint("TOPLEFT", this, "TOPLEFT", left, -top);
+    this.display.SetPoint("BOTTOMRIGHT", this, "BOTTOMRIGHT", -right, bottom);
+  }
+
+  private cursorOffset(): [x: number, y: number, height: number] {
+    const lines = [...this.text].slice(0, this.cursor).join("").split("\n");
+    const font = this.style.font();
+    const height = font?.height ?? 0;
+    const x = font === null ? 0 : this.system.measurer.measureWidth(lines.at(-1) ?? "", font);
+    return [x, (1 - lines.length) * height, height];
+  }
+
+  private cursorRect(): ScreenRect | null {
+    const rect = this.display.screenRect();
+    if (rect === null || !this.IsVisible()) return null;
+    const scale = this.GetEffectiveScale();
+    const [x, y, height] = this.cursorOffset();
+    const top = this.multiLine ? rect.bottom + rect.height + y * scale : rect.bottom + (rect.height + height * scale) / 2;
+    return { left: rect.left + x * scale, bottom: top - height * scale, width: CURSOR_WIDTH * scale, height: height * scale };
+  }
+
+  private shownText(): string {
+    return this.password ? "*".repeat(this.length()) : this.text;
+  }
 
   protected override objectTypes(): ObjectTypes {
     return EDIT_BOX_TYPES;
@@ -51,6 +107,7 @@ export class EditBox extends Frame {
     const added = [...insert].slice(0, room);
     characters.splice(start, end - start, ...added);
     this.text = characters.join("");
+    this.display.display(this.shownText());
     this.selection = null;
     this.moveCursor(start + added.length);
   }
@@ -58,11 +115,9 @@ export class EditBox extends Frame {
   private moveCursor(position: number): void {
     if (position === this.cursor) return;
     this.cursor = position;
-    const lines = [...this.text].slice(0, position).join("").split("\n");
-    const font = this.style.font();
-    const height = font?.height ?? 0;
-    const x = font === null ? 0 : this.system.measurer.measureWidth(lines.at(-1) ?? "", font);
-    this.system.scripts.runScript(this, "OnCursorChanged", [x, (1 - lines.length) * height, 0, height]);
+    this.system.invalidate();
+    const [x, y, height] = this.cursorOffset();
+    this.system.scripts.runScript(this, "OnCursorChanged", [x, y, 0, height]);
   }
 
   private edit(start: number, end: number, insert: string, userInput: boolean): void {
@@ -175,7 +230,7 @@ export class EditBox extends Frame {
   /** A password box shows one `*` for each character of its text. */
   SetPassword(password: unknown): void {
     this.password = luaTruthy(password);
-    this.system.invalidate();
+    this.display.display(this.shownText());
   }
 
   IsPassword(): boolean {
@@ -192,6 +247,8 @@ export class EditBox extends Frame {
 
   SetMultiLine(multiLine: unknown): void {
     this.multiLine = luaTruthy(multiLine);
+    this.display.SetWordWrap(this.multiLine);
+    this.style.setJustifyV(this.label(), this.multiLine ? "TOP" : "MIDDLE");
   }
 
   IsMultiLine(): boolean {
@@ -201,7 +258,7 @@ export class EditBox extends Frame {
   SetTextInsets(left: unknown, right: unknown, top: unknown, bottom: unknown): void {
     const usage = `Usage: ${this.label()}:SetTextInsets(left, right, top, bottom)`;
     this.insets = [checkNumber(left, usage), checkNumber(right, usage), checkNumber(top, usage), checkNumber(bottom, usage)];
-    this.system.invalidate();
+    this.placeText();
   }
 
   GetTextInsets(): [left: number, right: number, top: number, bottom: number] {
@@ -282,34 +339,5 @@ export class EditBox extends Frame {
       else if (name === "RIGHT") this.SetCursorPosition(start < end ? end : start + 1);
       this.system.scripts.runScript(this, "OnArrowPressed", [name]);
     }
-  }
-
-  override snapshotNode(): FrameNode {
-    const scale = this.GetEffectiveScale();
-    const rect = this.screenRect();
-    const [left, right] = this.insets;
-    const font = this.style.font();
-    const shown = this.password ? "*".repeat(this.length()) : this.text;
-    const layout =
-      font === null
-        ? null
-        : layoutText(this.system.measurer, shown, font, {
-            maxWidth: this.multiLine && rect !== null ? rect.width / scale - left - right : null,
-            wordWrap: this.multiLine,
-            maxLines: 0,
-            spacing: 0,
-          });
-    return {
-      ...super.snapshotNode(),
-      text: shown,
-      textColor: { ...this.style.color() },
-      font: font?.path ?? null,
-      fontHeight: font?.height ?? null,
-      fontFlags: font?.flags ?? null,
-      stringWidth: layout === null ? null : layout.width * scale,
-      stringHeight: layout === null ? null : layout.height * scale,
-      justifyH: this.style.justifyH(),
-      justifyV: this.multiLine ? "TOP" : "MIDDLE",
-    };
   }
 }

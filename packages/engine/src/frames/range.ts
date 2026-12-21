@@ -69,7 +69,8 @@ export abstract class ValueFrame extends Frame {
 /**
  * A value between a minimum and a maximum with a thumb. A vertical slider has
  * its minimum at the top. `SetValue` moves to the nearest step; dragging
- * does so only after `SetObeyStepOnDrag(true)`.
+ * does so only after `SetObeyStepOnDrag(true)`. The thumb has no rectangle
+ * while the slider is not visible.
  */
 export class Slider extends ValueFrame {
   protected override mouseEnabled = true;
@@ -114,7 +115,7 @@ export class Slider extends ValueFrame {
 
   private thumbRect(width: number, height: number): ScreenRect | null {
     const track = this.screenRect();
-    if (track === null) return null;
+    if (track === null || !this.IsVisible()) return null;
     const fraction = this.fraction();
     if (this.orientation === "HORIZONTAL") {
       return { left: track.left + fraction * (track.width - width), bottom: track.bottom + (track.height - height) / 2, width, height };
