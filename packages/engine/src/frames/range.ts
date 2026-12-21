@@ -1,7 +1,7 @@
 import type { Color, DrawLayer } from "@wow-storybook/contracts";
-import { checkEnum, checkNumber, luaTruthy, optionalNumber } from "./args.ts";
+import { checkEnum, checkNumber, luaTruthy, optionalNumber, type ColorResult } from "./args.ts";
 import { FRAME_TYPES, Frame } from "./frame.ts";
-import { Texture, objectTypes, type ColorResult, type ObjectTypes, type Region, type ScreenRect } from "./region.ts";
+import { Texture, objectTypes, type ObjectTypes, type Region, type ScreenRect } from "./region.ts";
 import type { FrameSystem } from "./system.ts";
 
 const SLIDER_TYPES = objectTypes(FRAME_TYPES, "Slider");

@@ -169,7 +169,7 @@ describe("Button", () => {
   it("stores font objects and text per state", async () => {
     const session = await run(
       "local b = CreateFrame('Button')",
-      "local font = {}",
+      "local font = CreateFont('ButtonFont')",
       "print(b:GetNormalFontObject(), b:GetHighlightFontObject(), b:GetDisabledFontObject())",
       "b:SetNormalFontObject(font)",
       "b:SetHighlightFontObject(font)",

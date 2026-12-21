@@ -1,12 +1,10 @@
 --- Adds to the engine's `C_AddOns` the calls that need no knowledge of other
---- addons: the previewed addon is the only one installed, is enabled and
---- loads on request; every other name is missing.
+--- addons: the previewed addon is the only one installed and loads on
+--- request; every other name is missing.
 
 local function installed(name)
   return (C_AddOns.IsAddOnLoaded(name))
 end
-
-C_AddOns.DoesAddOnExist = installed
 
 function C_AddOns.LoadAddOn(name)
   if installed(name) then
@@ -20,14 +18,6 @@ function C_AddOns.IsAddOnLoadable(name)
     return true, nil
   end
   return false, "MISSING"
-end
-
-function C_AddOns.IsAddOnLoadOnDemand()
-  return false
-end
-
-function C_AddOns.GetAddOnEnableState(name)
-  return installed(name) and 2 or 0
 end
 
 function C_AddOns.GetAddOnDependencies()

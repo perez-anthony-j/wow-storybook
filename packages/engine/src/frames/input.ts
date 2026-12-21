@@ -1,4 +1,4 @@
-import { FrameStrataSchema } from "@wow-storybook/contracts";
+import { FrameStrataSchema, type AnchorPoint } from "@wow-storybook/contracts";
 import { Button } from "./button.ts";
 import { EditBox } from "./editbox.ts";
 import type { Frame } from "./frame.ts";
@@ -24,6 +24,14 @@ interface Grab {
   readonly frame: Frame;
   readonly offsetX: number;
   readonly offsetY: number;
+}
+
+interface Resize {
+  readonly frame: Frame;
+  readonly point: AnchorPoint;
+  readonly origin: Point;
+  readonly width: number;
+  readonly height: number;
 }
 
 function contains(rect: ScreenRect | null, { x, y }: Point): boolean {
@@ -52,6 +60,7 @@ export class InputController {
   private hovered: Frame | null = null;
   private readonly presses = new Map<string, Press>();
   private grab: Grab | null = null;
+  private resize: Resize | null = null;
   private dragged: Slider | null = null;
   private focusedBox: EditBox | null = null;
 
@@ -61,6 +70,22 @@ export class InputController {
 
   get focused(): EditBox | null {
     return this.focusedBox;
+  }
+
+  /** The mouse-enabled frame under the pointer, or null. */
+  get hoveredFrame(): Frame | null {
+    return this.hovered;
+  }
+
+  /** The pointer in screen units, at the centre of the screen until it has moved. */
+  cursor(): Point {
+    return this.pointer ?? { x: this.system.screen.width / 2, y: this.system.screen.height / 2 };
+  }
+
+  /** Whether `button` (`"LeftButton"`, `"RightButton"`, ...), or any button when null, is held. */
+  isButtonDown(button: string | null): boolean {
+    if (button === null) return this.presses.size > 0;
+    return [...this.presses.keys()].some((held) => held.toLowerCase() === button.toLowerCase());
   }
 
   private run(frame: Frame, script: string, args: readonly unknown[]): void {
@@ -116,6 +141,15 @@ export class InputController {
     frame.placeAt(left, bottom);
   }
 
+  private updateResize(point: Point): void {
+    if (this.resize === null) return;
+    const { frame, point: corner, origin, width, height } = this.resize;
+    const scale = frame.GetEffectiveScale();
+    const horizontal = corner.includes("RIGHT") ? 1 : corner.includes("LEFT") ? -1 : 0;
+    const vertical = corner.includes("TOP") ? 1 : corner.includes("BOTTOM") ? -1 : 0;
+    frame.resizeTo(width + (horizontal * (point.x - origin.x)) / scale, height + (vertical * (point.y - origin.y)) / scale);
+  }
+
   private updateDrags(point: Point): void {
     for (const [button, press] of this.presses) {
       if (press.dragging || !press.frame.registersDrag(button)) continue;
@@ -131,6 +165,7 @@ export class InputController {
     this.pointer = point;
     this.updateHover(true);
     this.updateGrab(point);
+    this.updateResize(point);
     this.updateDrags(point);
     this.dragged?.dragTo(x, y);
   }
@@ -226,7 +261,14 @@ export class InputController {
     this.grab = { frame, offsetX: this.pointer.x - rect.left, offsetY: this.pointer.y - rect.bottom };
   }
 
+  /** Makes `frame` change size with the pointer from `point` until `stopMoving`, when it is resizable and the pointer has a position. */
+  startSizing(frame: Frame, point: AnchorPoint): void {
+    if (!frame.IsResizable() || this.pointer === null) return;
+    this.resize = { frame, point, origin: this.pointer, width: frame.GetWidth(), height: frame.GetHeight() };
+  }
+
   stopMoving(): void {
     this.grab = null;
+    this.resize = null;
   }
 }

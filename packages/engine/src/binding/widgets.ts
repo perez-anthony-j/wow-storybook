@@ -1,16 +1,17 @@
 import type { LuaFunctionRef, LuaRuntime, LuaTableRef, LuaValue } from "@wow-storybook/contracts";
-import { EditBox, Frame, Region, WidgetError, type FrameSystem, type ScriptHost } from "../frames/index.ts";
+import { EditBox, Font, Frame, Region, WidgetError, type FrameSystem, type ScriptHost } from "../frames/index.ts";
 import type { ErrorLog, Phase } from "./errors.ts";
 
 type HostResult = LuaValue[] | LuaValue | void;
 type FrameMethod = (frame: Frame, args: LuaValue[]) => HostResult;
+type WidgetObject = Region | Font;
 
 interface ScriptEntry {
   handler: LuaFunctionRef | null;
   hooks: LuaFunctionRef[];
 }
 
-const VISIBILITY_METHODS = new Set(["Show", "Hide", "SetShown", "SetParent"]);
+const VISIBILITY_METHODS = new Set(["Show", "Hide", "SetShown", "SetParent", "SetOwner", "FadeOut"]);
 
 const FRAME_SCRIPTS = [
   "OnLoad",
@@ -58,6 +59,7 @@ const SCRIPTS_BY_TYPE: ReadonlyArray<readonly [type: string, scripts: readonly s
       "OnCharComposition",
     ],
   ],
+  ["GameTooltip", ["OnTooltipCleared", "OnTooltipSetDefaultAnchor", "OnTooltipAddMoney"]],
   ["ScrollFrame", ["OnScrollRangeChanged", "OnHorizontalScroll", "OnVerticalScroll"]],
   ["Slider", ["OnValueChanged", "OnMinMaxChanged"]],
   ["StatusBar", ["OnValueChanged", "OnMinMaxChanged"]],
@@ -98,13 +100,15 @@ export class WidgetBinding implements ScriptHost {
   private readonly errors: ErrorLog;
   /** Returns the traceback of the Lua code that called the running host function. */
   readonly callerStack: () => string;
-  private readonly tables = new Map<Region, LuaTableRef>();
-  private readonly regions = new Map<LuaTableRef, Region>();
+  private readonly tables = new Map<WidgetObject, LuaTableRef>();
+  private readonly objects = new Map<LuaTableRef, WidgetObject>();
   private readonly metatables = new Map<Function, LuaTableRef>();
   private readonly hostMethods = new Map<string, LuaFunctionRef>();
   private readonly frameMethods: ReadonlyMap<string, FrameMethod>;
   private readonly scripts = new Map<Frame, Map<string, ScriptEntry>>();
   private readonly eventFrames = new Map<string, Frame[]>();
+  private readonly unitFilters = new Map<Frame, Map<string, ReadonlySet<string>>>();
+  private readonly format: LuaFunctionRef;
   private allEventFrames: Frame[] = [];
 
   /** `callerStack` returns the traceback of the Lua code that called the running host function. */
@@ -114,12 +118,16 @@ export class WidgetBinding implements ScriptHost {
     this.errors = errors;
     this.callerStack = callerStack;
     system.scripts = this;
+    const format = lua.run("return string.format", "=format").values[0];
+    if (!isFunction(format)) throw new Error("string.format is not a function");
+    this.format = format;
     this.frameMethods = new Map<string, FrameMethod>([
       ["SetScript", (frame, [script, handler]) => this.setScript(frame, script, handler)],
       ["GetScript", (frame, [script]) => this.scriptEntry(frame, this.checkScript(frame, script, "GetScript"))?.handler ?? null],
       ["HookScript", (frame, [script, hook]) => this.hookScript(frame, script, hook)],
       ["HasScript", (frame, [script]) => typeof script === "string" && this.supportedScript(frame, script) !== null],
       ["RegisterEvent", (frame, [event]) => this.registerEvent(frame, event)],
+      ["RegisterUnitEvent", (frame, [event, ...units]) => this.registerUnitEvent(frame, event, units)],
       ["UnregisterEvent", (frame, [event]) => this.unregisterEvent(frame, event)],
       ["RegisterAllEvents", (frame) => this.registerAllEvents(frame)],
       ["UnregisterAllEvents", (frame) => this.unregisterAllEvents(frame)],
@@ -127,22 +135,23 @@ export class WidgetBinding implements ScriptHost {
     ]);
   }
 
-  /** The Lua table for `region`, created with its class metatable on first use. A named region becomes a global. */
-  tableOf(region: Region): LuaTableRef {
-    const existing = this.tables.get(region);
+  /** The Lua table for `object`, created with its class metatable on first use. A named object becomes a global. */
+  tableOf(object: WidgetObject): LuaTableRef {
+    const existing = this.tables.get(object);
     if (existing !== undefined) return existing;
     const table = this.lua.createTable();
-    this.lua.setMetatable(table, this.metatableFor(region));
-    this.tables.set(region, table);
-    this.regions.set(table, region);
-    const name = region.GetName();
+    this.lua.setMetatable(table, this.metatableFor(object));
+    this.tables.set(object, table);
+    this.objects.set(table, object);
+    const name = object.GetName();
     if (name !== null) this.lua.setGlobal(name, table);
     return table;
   }
 
-  /** The region whose Lua table is `value`, or null when `value` is not a widget table. */
+  /** The region whose Lua table is `value`, or null when `value` is not a region's table. */
   regionOf(value: LuaValue | undefined): Region | null {
-    return isTable(value) ? (this.regions.get(value) ?? null) : null;
+    const object = isTable(value) ? this.objects.get(value) : undefined;
+    return object instanceof Region ? object : null;
   }
 
   /** `CreateFrame(frameType [, name, parent])` without templates. */
@@ -164,7 +173,12 @@ export class WidgetBinding implements ScriptHost {
   fireEvent(event: string, args: LuaValue[]): void {
     const registered = this.eventFrames.get(event) ?? [];
     const targets = [...registered, ...this.allEventFrames.filter((frame) => !registered.includes(frame))];
-    for (const frame of targets) this.runScript(frame, "OnEvent", [event, ...args], "event");
+    const unit = args[0];
+    for (const frame of targets) {
+      const units = this.unitFilters.get(frame)?.get(event);
+      if (units !== undefined && !(typeof unit === "string" && units.has(unit))) continue;
+      this.runScript(frame, "OnEvent", [event, ...args], "event");
+    }
   }
 
   /** Runs `OnUpdate` on every visible frame, parents before children. */
@@ -172,6 +186,10 @@ export class WidgetBinding implements ScriptHost {
     for (const frame of this.system.allFrames()) {
       if (frame.IsVisible() && this.scripts.get(frame)?.has("OnUpdate")) this.runScript(frame, "OnUpdate", [elapsed]);
     }
+  }
+
+  regionNamed(region: Region): void {
+    this.tableOf(region);
   }
 
   /** Runs the handler and hooks of `script` on `frame` with `self` and `args`; model objects in `args` become their Lua tables. */
@@ -184,16 +202,17 @@ export class WidgetBinding implements ScriptHost {
     for (const handler of handlers) this.errors.call(phase, handler, [self, ...luaArgs]);
   }
 
-  private metatableFor(region: Region): LuaTableRef {
-    const existing = this.metatables.get(region.constructor);
+  private metatableFor(object: WidgetObject): LuaTableRef {
+    const existing = this.metatables.get(object.constructor);
     if (existing !== undefined) return existing;
     const methods = this.lua.createTable();
-    const names = modelMethodNames(Object.getPrototypeOf(region));
-    if (region instanceof Frame) names.push(...this.frameMethods.keys());
+    const names = modelMethodNames(Object.getPrototypeOf(object));
+    if (object instanceof Frame) names.push(...this.frameMethods.keys());
+    if (names.includes("SetText")) names.push("SetFormattedText");
     for (const name of names) this.lua.setField(methods, name, this.hostMethod(name));
     const metatable = this.lua.createTable();
     this.lua.setField(metatable, "__index", methods);
-    this.metatables.set(region.constructor, metatable);
+    this.metatables.set(object.constructor, metatable);
     return metatable;
   }
 
@@ -206,29 +225,35 @@ export class WidgetBinding implements ScriptHost {
   }
 
   private dispatch(name: string, [self, ...args]: LuaValue[]): HostResult {
-    const region = this.selfRegion(self);
+    const object = this.selfObject(self);
+    const frame = object instanceof Region ? object.asFrame() : null;
     const frameMethod = this.frameMethods.get(name);
     if (frameMethod !== undefined) {
-      const frame = region.asFrame();
       if (frame === null) throw new WidgetError("Wrong object type for member function");
       return frameMethod(frame, args);
     }
-    const method: unknown = Reflect.get(region, name);
+    if (name === "SetFormattedText") return this.setFormattedText(object, args);
+    const method: unknown = Reflect.get(object, name);
     if (typeof method !== "function") throw new WidgetError("Wrong object type for member function");
-    const invoke = (): unknown => Reflect.apply(method, region, args.map((arg) => this.fromLua(arg)));
-    const frame = region.asFrame();
+    const invoke = (): unknown => Reflect.apply(method, object, args.map((arg) => this.fromLua(arg)));
     return this.toLuaResult(frame !== null && VISIBILITY_METHODS.has(name) ? this.withVisibility(frame, invoke) : invoke());
   }
 
-  private selfRegion(self: LuaValue | undefined): Region {
+  private setFormattedText(object: WidgetObject, [format, ...args]: LuaValue[]): void {
+    const { values, error } = this.lua.call(this.format, [format ?? null, ...args]);
+    if (error !== null) throw new WidgetError(error.message);
+    Reflect.apply(Reflect.get(object, "SetText"), object, [values[0]]);
+  }
+
+  private selfObject(self: LuaValue | undefined): WidgetObject {
     if (!isTable(self)) throw new WidgetError("Attempt to find 'this' in non-table object (used '.' instead of ':' ?)");
-    const region = this.regions.get(self);
-    if (region === undefined) throw new WidgetError("Attempt to find 'this' in non-framescript object");
-    return region;
+    const object = this.objects.get(self);
+    if (object === undefined) throw new WidgetError("Attempt to find 'this' in non-framescript object");
+    return object;
   }
 
   private fromLua(value: LuaValue | undefined): unknown {
-    return isTable(value) ? (this.regions.get(value) ?? value) : value;
+    return isTable(value) ? (this.objects.get(value) ?? value) : value;
   }
 
   private toLuaResult(value: unknown): HostResult {
@@ -238,7 +263,7 @@ export class WidgetBinding implements ScriptHost {
 
   private toLua(value: unknown): LuaValue {
     if (value === null || typeof value === "boolean" || typeof value === "number" || typeof value === "string") return value;
-    if (value instanceof Region) return this.tableOf(value);
+    if (value instanceof Region || value instanceof Font) return this.tableOf(value);
     if (isTable(value) || isFunction(value)) return value;
     throw new Error(`widget method returned a value Lua cannot hold: ${typeof value}`);
   }
@@ -307,6 +332,17 @@ export class WidgetBinding implements ScriptHost {
     const frames = this.eventFrames.get(name) ?? [];
     if (!frames.includes(frame)) frames.push(frame);
     this.eventFrames.set(name, frames);
+    this.unitFilters.get(frame)?.delete(name);
+    return true;
+  }
+
+  /** Registers `event` for `frame` so that it runs `OnEvent` only for events whose first argument is one of `units`. */
+  private registerUnitEvent(frame: Frame, event: LuaValue | undefined, units: LuaValue[]): boolean {
+    const name = this.checkEvent(frame, event, "RegisterUnitEvent");
+    this.registerEvent(frame, name);
+    const filters = this.unitFilters.get(frame) ?? new Map<string, ReadonlySet<string>>();
+    this.unitFilters.set(frame, filters);
+    filters.set(name, new Set(units.filter((unit): unit is string => typeof unit === "string")));
     return true;
   }
 
@@ -314,6 +350,7 @@ export class WidgetBinding implements ScriptHost {
     const name = this.checkEvent(frame, event, "UnregisterEvent");
     const frames = this.eventFrames.get(name);
     if (frames?.includes(frame)) frames.splice(frames.indexOf(frame), 1);
+    this.unitFilters.get(frame)?.delete(name);
   }
 
   private registerAllEvents(frame: Frame): void {
@@ -321,6 +358,7 @@ export class WidgetBinding implements ScriptHost {
   }
 
   private unregisterAllEvents(frame: Frame): void {
+    this.unitFilters.delete(frame);
     for (const frames of this.eventFrames.values()) if (frames.includes(frame)) frames.splice(frames.indexOf(frame), 1);
     this.allEventFrames = this.allEventFrames.filter((member) => member !== frame);
   }

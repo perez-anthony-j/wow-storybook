@@ -1,5 +1,6 @@
---- Keyboard, mouse and cursor state: no key or button is held, the cursor
---- carries nothing and rests at the centre of the screen.
+--- Keyboard, mouse and cursor state the engine does not track: no key is
+--- held and the cursor carries nothing. The pointer position, mouse buttons,
+--- hovered frame and keyboard focus come from the engine.
 
 local RELEASED = {
   "IsShiftKeyDown",
@@ -13,7 +14,6 @@ local RELEASED = {
   "IsLeftAltKeyDown",
   "IsRightAltKeyDown",
   "IsModifierKeyDown",
-  "IsMouseButtonDown",
   "IsKeyDown",
   "IsModifiedClick",
   "IsMouselooking",
@@ -24,18 +24,6 @@ for _, name in ipairs(RELEASED) do
   _G[name] = function()
     return false
   end
-end
-
-function GetCursorPosition()
-  return UIParent:GetCenter()
-end
-
-function GetMouseFoci()
-  return {}
-end
-
-function GetCurrentKeyBoardFocus()
-  return nil
 end
 
 function GetCursorInfo()

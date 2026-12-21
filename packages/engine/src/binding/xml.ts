@@ -1,10 +1,11 @@
 import type { LuaFunctionRef, LuaRuntime, LuaTableRef, LuaValue } from "@wow-storybook/contracts";
-import { FontString, Frame, Region, Slider, StatusBar, Texture, WidgetError, type FrameSystem, type LayeredRegion } from "../frames/index.ts";
+import { Font, FontString, Frame, Region, Slider, StatusBar, Texture, WidgetError, type FrameSystem, type LayeredRegion } from "../frames/index.ts";
 import {
   TemplateRegistry,
   type AnchorDefinition,
   type ColorDefinition,
   type FontDefinition,
+  type FontFamilyDefinition,
   type FontStringDefinition,
   type FrameDefinition,
   type KeyValueDefinition,
@@ -12,6 +13,7 @@ import {
   type ObjectDefinition,
   type RegionDefinition,
   type ScriptAction,
+  type ShadowDefinition,
   type SourceLocation,
   type TextureDefinition,
 } from "../xml/index.ts";
@@ -224,9 +226,39 @@ function scriptSource(source: string, at: SourceLocation, parameters: string | n
   return parameters === null ? padding + source : `${padding}return function(${["self", parameters].filter((part) => part !== "").join(", ")}) ${source}\nend`;
 }
 
+const GAME_TOOLTIP_TEMPLATE = "GameTooltipTemplate";
+
+function emptyFrame(type: string, at: SourceLocation, name: string | null, virtual: boolean, inherits: string[]): FrameDefinition {
+  return {
+    kind: "frame",
+    type,
+    at,
+    name,
+    virtual,
+    intrinsic: false,
+    inherits,
+    mixins: [],
+    secureMixins: [],
+    properties: {},
+    extraAttributes: new Map(),
+    size: null,
+    anchors: [],
+    keyValues: [],
+    scripts: [],
+    animations: [],
+    extraChildren: [],
+    layers: [],
+    frames: [],
+    frameAttributes: [],
+    widgetChildren: new Map(),
+  };
+}
+
 /**
  * Runs XML load plans and creates frames from definitions. One instance
- * holds the templates and fonts of a preview session. Problems that do not
+ * holds the templates of a preview session, and defines the font objects its
+ * XML declares. It starts with an empty `GameTooltipTemplate`, since tooltips
+ * add their lines as they are filled. Problems that do not
  * stop the file (unknown templates, attributes the frame model cannot apply,
  * missing mixins or functions) are recorded as load errors naming the
  * element, file and line, and the rest of the frame is still built.
@@ -237,7 +269,6 @@ export class XmlLoader {
   private readonly widgets: WidgetBinding;
   private readonly errors: ErrorLog;
   private readonly system: FrameSystem;
-  private readonly fonts = new Map<string, FontDefinition>();
   private readonly reported = new Set<string>();
   private readonly mixin: LuaFunctionRef;
   private readonly append: LuaFunctionRef;
@@ -255,6 +286,7 @@ export class XmlLoader {
     this.append = append;
     this.chain = chain;
     this.method = method;
+    this.templates.register({ ...emptyFrame("GameTooltip", { file: "<builtin>", line: 0 }, GAME_TOOLTIP_TEMPLATE, true, []), name: GAME_TOOLTIP_TEMPLATE });
   }
 
   /**
@@ -278,11 +310,9 @@ export class XmlLoader {
         case "template":
           this.templates.register(step.definition);
           break;
-        case "font": {
-          const font = step.definition.kind === "font" ? step.definition : step.definition.members[0]?.font;
-          if (font !== undefined) this.fonts.set(step.definition.name.toLowerCase(), font);
+        case "font":
+          this.defineFont(step.definition);
           break;
-        }
         case "frame":
           this.instantiate(step.definition);
           break;
@@ -302,29 +332,7 @@ export class XmlLoader {
     const frame = this.widgets.createFrame(frameType, name, parent);
     if (inherits.length > 0) {
       const at = this.errors.locate(this.widgets.callerStack()) ?? { file: "CreateFrame", line: 0 };
-      const resolved = this.resolve({
-        kind: "frame",
-        type: frame.GetObjectType(),
-        at,
-        name: null,
-        virtual: false,
-        intrinsic: false,
-        inherits,
-        mixins: [],
-        secureMixins: [],
-        properties: {},
-        extraAttributes: new Map(),
-        size: null,
-        anchors: [],
-        keyValues: [],
-        scripts: [],
-        animations: [],
-        extraChildren: [],
-        layers: [],
-        frames: [],
-        frameAttributes: [],
-        widgetChildren: new Map(),
-      });
+      const resolved = this.resolve(emptyFrame(frame.GetObjectType(), at, null, false, inherits));
       const created: Frame[] = [];
       const anchors: Array<() => void> = [];
       this.applyFrame(frame, resolved, created, anchors);
@@ -409,11 +417,13 @@ export class XmlLoader {
           if (scrollChild !== null) this.slot(frame, definition, slot, [scrollChild]);
           break;
         }
-        case "font":
-          this.slot(frame, definition, slot, [child.style]);
+        case "font": {
+          const font = this.fontObject(child.style, child.at);
+          if (font !== null) this.slot(frame, definition, slot, [font]);
           break;
+        }
         case "color": {
-          const color = this.color(child.color, definition);
+          const color = this.color(child.color, definition.at, label(definition));
           if (color !== null) this.slot(frame, definition, slot, color);
           break;
         }
@@ -523,7 +533,7 @@ export class XmlLoader {
     const { atlas, useAtlasSize } = definition.properties;
     if (atlas !== undefined) this.call(texture, definition, "atlas", "SetAtlas", [atlas, useAtlasSize ?? false]);
     if (definition.color !== null) {
-      const color = this.color(definition.color, definition);
+      const color = this.color(definition.color, definition.at, label(definition));
       if (color !== null) this.call(texture, definition, "Color", "SetColorTexture", color);
     }
     const coords = definition.texCoords;
@@ -534,7 +544,10 @@ export class XmlLoader {
   }
 
   private applyFontString(fontString: FontString, definition: FontStringDefinition): void {
-    if (definition.fontObject !== null) this.applyFont(fontString, definition.fontObject, definition, new Set());
+    if (definition.fontObject !== null) {
+      const font = this.fontObject(definition.fontObject, definition.at);
+      if (font !== null) fontString.SetFontObject(font);
+    }
     const { font, outline, monochrome } = definition.properties;
     if (font !== undefined || definition.fontHeight !== null || outline !== undefined || monochrome !== undefined) {
       const current = fontString.GetFont();
@@ -544,42 +557,59 @@ export class XmlLoader {
       else this.call(fontString, definition, "font", "SetFont", [path, height, fontFlags(outline, monochrome)]);
     }
     if (definition.color !== null) {
-      const color = this.color(definition.color, definition);
+      const color = this.color(definition.color, definition.at, label(definition));
       if (color !== null) this.call(fontString, definition, "Color", "SetTextColor", color);
     }
-    if (definition.shadow !== null) this.report(definition.at, `${label(definition)} <Shadow> is not supported`);
+    if (definition.shadow !== null) this.applyShadow(fontString, definition.at, label(definition), definition.shadow);
     if (definition.properties.text !== undefined) this.applyText(fontString, definition, definition.properties.text);
+  }
+
+  private applyShadow(target: FontString | Font, at: SourceLocation, owner: string, shadow: ShadowDefinition): void {
+    if (shadow.color !== null) {
+      const color = this.color(shadow.color, at, owner);
+      if (color !== null) this.attempt(at, `${owner} Shadow`, () => target.SetShadowColor(...color));
+    }
+    if (shadow.offset !== null) this.attempt(at, `${owner} Shadow`, () => target.SetShadowOffset(shadow.offset?.x ?? 0, shadow.offset?.y ?? 0));
+  }
+
+  private defineFont(definition: (FontDefinition | FontFamilyDefinition) & { readonly name: string }): void {
+    const source = definition.kind === "font" ? definition : definition.members[0]?.font;
+    const parent = source === undefined || source.inherits === null ? null : this.fontObject(source.inherits, source.at);
+    const font = new Font(this.system, definition.name);
+    this.widgets.tableOf(font);
+    if (source === undefined) return;
+    const owner = `<Font name="${definition.name}">`;
+    if (parent !== null) font.SetFontObject(parent);
+    const { properties } = source;
+    const current = font.GetFont();
+    const path = properties.font ?? current?.[0];
+    const height = source.fontHeight ?? properties.height ?? current?.[1];
+    if (path !== undefined && height !== undefined) this.attempt(source.at, owner, () => font.SetFont(path, height, fontFlags(properties.outline, properties.monochrome)));
+    if (source.color !== null) {
+      const color = this.color(source.color, source.at, owner);
+      if (color !== null) this.attempt(source.at, owner, () => font.SetTextColor(...color));
+    }
+    if (source.shadow !== null) this.applyShadow(font, source.at, owner, source.shadow);
+    const { justifyH, justifyV, spacing } = properties;
+    if (justifyH !== undefined) this.attempt(source.at, owner, () => font.SetJustifyH(justifyH));
+    if (justifyV !== undefined) this.attempt(source.at, owner, () => font.SetJustifyV(justifyV));
+    if (spacing !== undefined) this.attempt(source.at, owner, () => font.SetSpacing(spacing));
+  }
+
+  private fontObject(name: string, at: SourceLocation): Font | null {
+    const font = this.system.findFont(name);
+    if (font !== undefined) return font;
+    const key = `font:${name}`;
+    if (!this.reported.has(key)) {
+      this.reported.add(key);
+      this.errors.record({ message: `${at.file}:${at.line}: Font object "${name}" is not available`, file: at.file, line: at.line, call: null, stack: null });
+    }
+    return null;
   }
 
   private applyText(region: Region, definition: FrameDefinition | FontStringDefinition, text: string): void {
     const global = this.lua.getGlobal(text);
     this.call(region, definition, "text", "SetText", [typeof global === "string" ? global : text]);
-  }
-
-  private applyFont(fontString: FontString, name: string, owner: FontStringDefinition, seen: Set<string>): void {
-    const font = this.fonts.get(name.toLowerCase());
-    if (font === undefined) {
-      const key = `font:${name.toLowerCase()}`;
-      if (this.reported.has(key)) return;
-      this.reported.add(key);
-      this.errors.record({ message: `${owner.at.file}:${owner.at.line}: Font object "${name}" is not available`, file: owner.at.file, line: owner.at.line, call: null, stack: null });
-      return;
-    }
-    seen.add(name.toLowerCase());
-    if (font.inherits !== null && !seen.has(font.inherits.toLowerCase())) this.applyFont(fontString, font.inherits, owner, seen);
-    const { properties } = font;
-    const current = fontString.GetFont();
-    const path = properties.font ?? current?.[0];
-    const height = font.fontHeight ?? properties.height ?? current?.[1];
-    if (path !== undefined && height !== undefined) fontString.SetFont(path, height, fontFlags(properties.outline, properties.monochrome));
-    if (font.color !== null) {
-      const color = this.color(font.color, owner);
-      if (color !== null) fontString.SetTextColor(...color);
-    }
-    const own = owner.properties;
-    if (properties.justifyH !== undefined && own.justifyH === undefined) fontString.SetJustifyH(properties.justifyH);
-    if (properties.justifyV !== undefined && own.justifyV === undefined) fontString.SetJustifyV(properties.justifyV);
-    if (properties.spacing !== undefined && own.spacing === undefined) fontString.SetSpacing(properties.spacing);
   }
 
   private applySlotTexture(frame: Frame, definition: FrameDefinition, slot: string, texture: TextureDefinition): void {
@@ -670,11 +700,11 @@ export class XmlLoader {
     }
   }
 
-  private color(color: ColorDefinition, definition: ObjectDefinition): [number, number, number, number] | null {
+  private color(color: ColorDefinition, at: SourceLocation, owner: string): [number, number, number, number] | null {
     if (color.kind === "rgba") return [color.r, color.g, color.b, color.a];
     const table = this.lua.getGlobal(color.name);
     if (!isTable(table)) {
-      this.report(definition.at, `${label(definition)} color "${color.name}" does not exist`);
+      this.report(at, `${owner} color "${color.name}" does not exist`);
       return null;
     }
     const channel = (key: string, fallback: number): number => {
@@ -690,11 +720,15 @@ export class XmlLoader {
       this.report(definition.at, `${label(definition)} ${what} is not supported`);
       return;
     }
+    this.attempt(definition.at, `${label(definition)} ${what}`, () => Reflect.apply(fn, region, args));
+  }
+
+  private attempt(at: SourceLocation, what: string, action: () => unknown): void {
     try {
-      Reflect.apply(fn, region, args);
+      action();
     } catch (error) {
       if (!(error instanceof WidgetError)) throw error;
-      this.report(definition.at, `${label(definition)} ${what}: ${error.message}`);
+      this.report(at, `${what}: ${error.message}`);
     }
   }
 

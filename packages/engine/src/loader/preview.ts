@@ -16,9 +16,12 @@ import { ErrorLog } from "../binding/errors.ts";
 import { Clock } from "../binding/timers.ts";
 import { WidgetBinding, isFunction } from "../binding/widgets.ts";
 import { XmlLoader } from "../binding/xml.ts";
-import { FrameSystem, type ScreenSize, type TextMeasurer } from "../frames/index.ts";
+import { Font, FrameSystem, WidgetError, type ScreenSize, type TextMeasurer } from "../frames/index.ts";
 import { planXmlLoad, type LoadPlan } from "../xml/index.ts";
-import { AddonDirectory, parseToc, tocList, type Toc } from "./toc.ts";
+import { AddonDirectory, TEXT_LOCALE, parseToc, tocList, type Toc } from "./toc.ts";
+
+const ENABLED_FOR_ALL = 2;
+const DISABLED = 0;
 
 /** Length of the client frame `runPreview` runs after the story, in seconds. */
 export const FIRST_FRAME_SECONDS = 0.02;
@@ -64,6 +67,13 @@ interface SourceFile {
   readonly source: string;
 }
 
+function withoutByteOrderMark(files: AddonFiles): AddonFiles {
+  return {
+    list: (prefix) => files.list(prefix),
+    readText: async (path) => (await files.readText(path))?.replace(/^\uFEFF/, "") ?? null,
+  };
+}
+
 async function readSources(files: AddonFiles, paths: readonly string[]): Promise<SourceFile[]> {
   const sources = await Promise.all(paths.map((path) => files.readText(path)));
   return paths.flatMap((path, index) => {
@@ -104,7 +114,8 @@ async function readTocEntries(files: AddonFiles, directory: AddonDirectory, toc:
  * the addon has no readable TOC.
  */
 export async function startPreview(options: PreviewOptions): Promise<PreviewSession> {
-  const { files, addon, story } = options;
+  const { addon, story } = options;
+  const files = withoutByteOrderMark(options.files);
   const directory = await AddonDirectory.open(files, addon);
   const tocPath = directory.tocPath();
   const tocText = tocPath === null ? null : await files.readText(tocPath);
@@ -193,6 +204,9 @@ class Session implements PreviewSession {
   }
 
   load(entries: readonly TocEntry[]): void {
+    for (const { line, message } of this.toc.problems) {
+      this.errors.record({ message: `${this.toc.path}:${line}: ${message}`, file: this.toc.path, line, call: null, stack: null }, "load");
+    }
     const namespace = this.lua.createTable();
     for (const entry of entries) {
       if (entry.kind === "lua") this.errors.run("load", entry.source, entry.chunkName, [this.addon, namespace]);
@@ -230,11 +244,41 @@ class Session implements PreviewSession {
     const worldFrame = frames.CreateFrame("Frame", "WorldFrame");
     worldFrame.SetAllPoints();
     widgets.tableOf(worldFrame);
-    lua.setGlobal("GetLocale", lua.createFunction("GetLocale", () => "enUS"));
+    lua.setGlobal("GetLocale", lua.createFunction("GetLocale", () => TEXT_LOCALE));
     lua.setGlobal("InCombatLockdown", lua.createFunction("InCombatLockdown", () => false));
     const tocInterface = Number.parseInt(toc.metadata.get("interface") ?? "", 10);
     const interfaceVersion = clientBuild?.interfaceVersion ?? (Number.isNaN(tocInterface) ? null : tocInterface);
     lua.setGlobal("GetBuildInfo", lua.createFunction("GetBuildInfo", () => [clientBuild?.version ?? "", clientBuild?.build ?? "", clientBuild?.date ?? "", interfaceVersion]));
+    lua.setGlobal("CreateFont", lua.createFunction("CreateFont", (name) => {
+      if (typeof name !== "string") throw new WidgetError('Usage: CreateFont("name")');
+      return widgets.tableOf(new Font(frames, name));
+    }));
+    this.installInputGlobals();
+    this.installAddOns();
+  }
+
+  private installInputGlobals(): void {
+    const { lua, frames, widgets } = this;
+    lua.setGlobal("GetCursorPosition", lua.createFunction("GetCursorPosition", () => {
+      const { x, y } = frames.input.cursor();
+      const scale = frames.UIParent.GetEffectiveScale();
+      return [x * scale, y * scale];
+    }));
+    lua.setGlobal("IsMouseButtonDown", lua.createFunction("IsMouseButtonDown", (button) => frames.input.isButtonDown(typeof button === "string" ? button : null)));
+    lua.setGlobal("GetMouseFoci", lua.createFunction("GetMouseFoci", () => {
+      const foci = lua.createTable();
+      const hovered = frames.input.hoveredFrame;
+      if (hovered !== null) lua.setField(foci, 1, widgets.tableOf(hovered));
+      return foci;
+    }));
+    lua.setGlobal("GetCurrentKeyBoardFocus", lua.createFunction("GetCurrentKeyBoardFocus", () => {
+      const focused = frames.input.focused;
+      return focused === null ? null : widgets.tableOf(focused);
+    }));
+  }
+
+  private installAddOns(): void {
+    const { lua, toc, addon } = this;
     const getMetadata = lua.createFunction("GetAddOnMetadata", (name, field) => {
       if (typeof field !== "string") throw new Error("Usage: C_AddOns.GetAddOnMetadata(name, variable)");
       return this.isThisAddon(name) ? (toc.metadata.get(field.toLowerCase()) ?? null) : null;
@@ -243,6 +287,15 @@ class Session implements PreviewSession {
     const addOns = lua.createTable();
     lua.setField(addOns, "GetAddOnMetadata", getMetadata);
     lua.setField(addOns, "IsAddOnLoaded", lua.createFunction("IsAddOnLoaded", (name) => [this.isThisAddon(name), this.isThisAddon(name) && this.loaded]));
+    lua.setField(addOns, "GetNumAddOns", lua.createFunction("GetNumAddOns", () => 1));
+    lua.setField(addOns, "DoesAddOnExist", lua.createFunction("DoesAddOnExist", (name) => this.isThisAddon(name)));
+    lua.setField(addOns, "GetAddOnName", lua.createFunction("GetAddOnName", (indexOrName) => (this.isThisAddon(indexOrName) ? addon : null)));
+    lua.setField(addOns, "GetAddOnInfo", lua.createFunction("GetAddOnInfo", (indexOrName) => {
+      if (!this.isThisAddon(indexOrName)) return;
+      return [addon, toc.metadata.get("title") ?? addon, toc.metadata.get("notes") ?? "", true, null, "INSECURE"];
+    }));
+    lua.setField(addOns, "GetAddOnEnableState", lua.createFunction("GetAddOnEnableState", (name) => (this.isThisAddon(name) ? ENABLED_FOR_ALL : DISABLED)));
+    lua.setField(addOns, "IsAddOnLoadOnDemand", lua.createFunction("IsAddOnLoadOnDemand", (name) => this.isThisAddon(name) && toc.metadata.get("loadondemand") === "1"));
     lua.setGlobal("C_AddOns", addOns);
   }
 

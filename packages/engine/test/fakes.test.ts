@@ -155,6 +155,108 @@ describe("C_CVar", () => {
   });
 });
 
+describe("Fonts", () => {
+  it("defines the common font objects", async () => {
+    expect(
+      await printed(
+        "for _, name in ipairs({ 'GameFontNormal', 'GameFontNormalSmall', 'GameFontNormalLarge', 'GameFontNormalHuge', 'GameFontHighlight', 'GameFontHighlightSmall', 'GameFontHighlightLarge', 'GameFontDisable', 'GameFontDisableSmall', 'GameFontWhite', 'GameFontRed', 'GameFontGreen', 'GameTooltipText', 'GameTooltipHeaderText', 'ChatFontNormal', 'NumberFontNormal', 'SystemFont_Small', 'SystemFont_Med1', 'SystemFont_Large' }) do",
+        "  local font = _G[name]",
+        "  assert(font and font:GetObjectType() == 'Font' and font:GetName() == name, name)",
+        "end",
+        "print(GameFontNormal:GetFont())",
+        "print(GameFontNormal:GetTextColor())",
+        "print(GameFontHighlightSmall:GetFont())",
+        "print(GameFontHighlightSmall:GetTextColor())",
+        "print(GameFontDisable:GetTextColor())",
+        "print(GameFontNormal:GetShadowOffset())",
+        "print(GameFontNormalHuge:GetFont())",
+        "print(NumberFontNormal:GetFont())",
+        "print(GameTooltipHeaderText:GetFont())",
+        "print(GameTooltipText:GetJustifyH())",
+        "print(SystemFont_Med1:GetFont())",
+        "local fs = UIParent:CreateFontString()",
+        "fs:SetFontObject(GameFontRed)",
+        "fs:SetText('x')",
+        "print(fs:GetFont())",
+        "print(fs:GetTextColor())",
+        "local b = CreateFrame('Button')",
+        "b:SetNormalFontObject('GameFontNormal')",
+        "b:SetHighlightFontObject('GameFontHighlight')",
+        "b:SetDisabledFontObject('GameFontDisable')",
+        "b:SetText('ok')",
+        "b:Disable()",
+        "print(b:GetFontString():GetTextColor())",
+      ),
+    ).toEqual([
+      "Fonts\\FRIZQT__.TTF 12 ",
+      "1 0.82 0 1",
+      "Fonts\\FRIZQT__.TTF 10 ",
+      "1 1 1 1",
+      "0.5 0.5 0.5 1",
+      "1 -1",
+      "Fonts\\FRIZQT__.TTF 20 ",
+      "Fonts\\ARIALN.TTF 14 OUTLINE",
+      "Fonts\\FRIZQT__.TTF 14 ",
+      "LEFT",
+      "Fonts\\FRIZQT__.TTF 12 ",
+      "Fonts\\FRIZQT__.TTF 12 ",
+      "1 0.1 0.1 1",
+      "0.5 0.5 0.5 1",
+    ]);
+  });
+});
+
+describe("GameTooltip frames", () => {
+  it("are tooltip frames created by CreateFrame", async () => {
+    expect(
+      await printed(
+        "print(GameTooltip:GetObjectType(), ItemRefTooltip:GetObjectType(), GameTooltip:GetParent() == UIParent, GameTooltip:IsShown())",
+        "GameTooltip:AddLine('x')",
+        "print(GameTooltipTextLeft1:GetFontObject() == GameTooltipHeaderText)",
+        "GameTooltip:AddLine('y')",
+        "print(GameTooltipTextLeft2:GetFontObject() == GameTooltipText)",
+      ),
+    ).toEqual(["GameTooltip GameTooltip true false", "true", "true"]);
+  });
+
+  it("forgets its data when the lines are cleared", async () => {
+    expect(
+      await printed(
+        "GameTooltip:SetItemByID(6948)",
+        "print(GameTooltip:GetTooltipData().id, types(GameTooltip:GetItem()))",
+        "GameTooltip:SetText('plain')",
+        "print(GameTooltip:GetTooltipData(), GameTooltip:GetItem())",
+        "GameTooltip:SetUnit('player')",
+        "GameTooltip:Hide()",
+        "print(GameTooltip:GetUnit())",
+      ),
+    ).toEqual(["6948 string string number", "nil nil", "nil"]);
+  });
+});
+
+describe("frames of the fakes", () => {
+  it("all have a rectangle, or are hidden until the game shows them", async () => {
+    const session = await preview(fakes, []);
+    const { nodes } = session.result().snapshot;
+    const unresolved = nodes.filter((node) => node.visible && node.rect === null);
+    expect(unresolved).toEqual([]);
+  });
+
+  it("put the chat, error and minimap frames where the game does by default", async () => {
+    const session = await preview(fakes, []);
+    const { nodes, screen } = session.result().snapshot;
+    expect(named(nodes, "ChatFrame1")?.rect).toEqual({ left: 32, bottom: 95, width: 430, height: 120 });
+    expect(named(nodes, "UIErrorsFrame")?.rect).toEqual({ left: (screen.width - 512) / 2, bottom: screen.height - 122 - 60, width: 512, height: 60 });
+    expect(named(nodes, "Minimap")?.rect).toMatchObject({ width: 140, height: 140 });
+  });
+
+  it("hide the addon compartment until an addon registers", async () => {
+    const session = await preview(fakes, ["print(AddonCompartmentFrame:IsShown(), AddonCompartmentFrame:GetWidth())", "AddonCompartmentFrame:RegisterAddon({ text = 'MyAddon' })", "print(AddonCompartmentFrame:IsShown(), AddonCompartmentFrame:GetLeft() == Minimap:GetLeft() + 6)"]);
+    expect(session.printed).toEqual(["false 24", "true true"]);
+    expect(session.result().errors).toEqual([]);
+  });
+});
+
 describe("GameTooltip", () => {
   it("tracks its owner and lines and clears them on Hide", async () => {
     const session = await preview(fakes, [

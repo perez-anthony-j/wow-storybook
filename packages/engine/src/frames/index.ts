@@ -1,4 +1,7 @@
+export type { ColorResult } from "./args.ts";
 export { WidgetError } from "./errors.ts";
+export { Font } from "./fontobject.ts";
+export { GameTooltip } from "./tooltip.ts";
 export { Button, CheckButton } from "./button.ts";
 export { EditBox } from "./editbox.ts";
 export { Frame } from "./frame.ts";
@@ -14,7 +17,6 @@ export {
   Texture,
   TextureBase,
   type Anchor,
-  type ColorResult,
   type EndpointResult,
   type ObjectTypes,
   type PointResult,

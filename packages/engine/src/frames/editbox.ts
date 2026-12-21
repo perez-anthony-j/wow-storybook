@@ -1,9 +1,11 @@
-import type { Color, FrameNode } from "@wow-storybook/contracts";
-import { checkEnum, checkNumber, luaTruthy, optionalNumber, optionalString } from "./args.ts";
+import type { FrameNode } from "@wow-storybook/contracts";
+import { checkNumber, luaTruthy, optionalNumber, type ColorResult } from "./args.ts";
 import { WidgetError } from "./errors.ts";
+import { FontProperties } from "./font.ts";
+import type { Font } from "./fontobject.ts";
 import { FRAME_TYPES, Frame } from "./frame.ts";
-import { JUSTIFY_H, objectTypes, type ColorResult, type ObjectTypes } from "./region.ts";
-import { layoutText, type FontSpec } from "./text.ts";
+import { objectTypes, type ObjectTypes } from "./region.ts";
+import { layoutText } from "./text.ts";
 
 const EDIT_BOX_TYPES = objectTypes(FRAME_TYPES, "EditBox");
 const ARROW_KEYS = new Set(["LEFT", "RIGHT", "UP", "DOWN"]);
@@ -25,9 +27,7 @@ export class EditBox extends Frame {
   private multiLine = false;
   private autoFocus = true;
   private insets: readonly [left: number, right: number, top: number, bottom: number] = [0, 0, 0, 0];
-  private font: FontSpec | null = null;
-  private textColor: Color = { r: 1, g: 1, b: 1, a: 1 };
-  private justifyH: (typeof JUSTIFY_H)[number] = "LEFT";
+  private readonly style = new FontProperties("LEFT");
 
   protected override objectTypes(): ObjectTypes {
     return EDIT_BOX_TYPES;
@@ -55,8 +55,9 @@ export class EditBox extends Frame {
     if (position === this.cursor) return;
     this.cursor = position;
     const lines = [...this.text].slice(0, position).join("").split("\n");
-    const height = this.font?.height ?? 0;
-    const x = this.font === null ? 0 : this.system.measurer.measureWidth(lines.at(-1) ?? "", this.font);
+    const font = this.style.font();
+    const height = font?.height ?? 0;
+    const x = font === null ? 0 : this.system.measurer.measureWidth(lines.at(-1) ?? "", font);
     this.system.scripts.runScript(this, "OnCursorChanged", [x, (1 - lines.length) * height, 0, height]);
   }
 
@@ -174,32 +175,40 @@ export class EditBox extends Frame {
   }
 
   SetFont(path: unknown, height: unknown, flags?: unknown): boolean {
-    const usage = `Usage: ${this.label()}:SetFont(font, height, flags)`;
-    if (typeof path !== "string") throw new WidgetError(usage);
-    this.font = { path, height: checkNumber(height, usage), flags: optionalString(flags, usage) ?? "" };
+    this.style.setFont(this.label(), path, height, flags);
     this.system.invalidate();
     return true;
   }
 
   GetFont(): [path: string, height: number, flags: string] | null {
-    return this.font === null ? null : [this.font.path, this.font.height, this.font.flags];
+    const font = this.style.font();
+    return font === null ? null : [font.path, font.height, font.flags];
+  }
+
+  /** Follows `font`, a font object or its global name, for whatever this box does not set itself. */
+  SetFontObject(font: unknown): void {
+    this.style.setObject(this.system.resolveOptionalFont(font, `Usage: ${this.label()}:SetFontObject(fontObject)`));
+    this.system.invalidate();
+  }
+
+  GetFontObject(): Font | null {
+    return this.style.object;
   }
 
   SetTextColor(...args: unknown[]): void {
-    const usage = `Usage: ${this.label()}:SetTextColor(r, g, b [, a])`;
-    this.textColor = { r: checkNumber(args[0], usage), g: checkNumber(args[1], usage), b: checkNumber(args[2], usage), a: optionalNumber(args[3], 1, usage) };
+    this.style.setColor(this.label(), args);
   }
 
   GetTextColor(): ColorResult {
-    return [this.textColor.r, this.textColor.g, this.textColor.b, this.textColor.a];
+    return this.style.colorResult();
   }
 
   SetJustifyH(justify: unknown): void {
-    this.justifyH = checkEnum(justify, JUSTIFY_H, `Usage: ${this.label()}:SetJustifyH(justifyH)`);
+    this.style.setJustifyH(this.label(), justify);
   }
 
   GetJustifyH(): string {
-    return this.justifyH;
+    return this.style.justifyH();
   }
 
   /**
@@ -245,10 +254,11 @@ export class EditBox extends Frame {
     const scale = this.GetEffectiveScale();
     const rect = this.screenRect();
     const [left, right] = this.insets;
+    const font = this.style.font();
     const layout =
-      this.font === null
+      font === null
         ? null
-        : layoutText(this.system.measurer, this.text, this.font, {
+        : layoutText(this.system.measurer, this.text, font, {
             maxWidth: this.multiLine && rect !== null ? rect.width / scale - left - right : null,
             wordWrap: this.multiLine,
             maxLines: 0,
@@ -257,13 +267,13 @@ export class EditBox extends Frame {
     return {
       ...super.snapshotNode(),
       text: this.text,
-      textColor: { ...this.textColor },
-      font: this.font?.path ?? null,
-      fontHeight: this.font?.height ?? null,
-      fontFlags: this.font?.flags ?? null,
+      textColor: { ...this.style.color() },
+      font: font?.path ?? null,
+      fontHeight: font?.height ?? null,
+      fontFlags: font?.flags ?? null,
       stringWidth: layout === null ? null : layout.width * scale,
       stringHeight: layout === null ? null : layout.height * scale,
-      justifyH: this.justifyH,
+      justifyH: this.style.justifyH(),
       justifyV: this.multiLine ? "TOP" : "MIDDLE",
     };
   }

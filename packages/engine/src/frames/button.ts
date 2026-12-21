@@ -2,12 +2,12 @@ import type { DrawLayer } from "@wow-storybook/contracts";
 import { checkEnum, luaTruthy, optionalString } from "./args.ts";
 import { WidgetError } from "./errors.ts";
 import { FRAME_TYPES, Frame } from "./frame.ts";
+import type { Font } from "./fontobject.ts";
 import { FontString, Texture, objectTypes, type ObjectTypes } from "./region.ts";
 
 const BUTTON_TYPES = objectTypes(FRAME_TYPES, "Button");
 const CHECK_BUTTON_TYPES = objectTypes(BUTTON_TYPES, "CheckButton");
 
-const DEFAULT_FONT = { path: "Fonts\\FRIZQT__.TTF", height: 12, flags: "" } as const;
 const BUTTON_STATES = ["NORMAL", "PUSHED"] as const;
 const CLICK_REGISTRATION = /^(any|leftbutton|rightbutton|middlebutton|button4|button5)(up|down)$/;
 
@@ -15,19 +15,23 @@ type TextureSlot = "normal" | "pushed" | "highlight" | "disabled";
 type FontSlot = "normal" | "highlight" | "disabled";
 
 /**
- * A clickable frame. Its text lives in a FontString that is created, with a
- * default font and centred on the button, by the first `SetText`, or
- * supplied with `SetFontString`. Of the normal, pushed and disabled textures
- * only the one for the current state is shown, falling back to the normal
- * one; the highlight texture is shown while the mouse is over an enabled
- * button or the highlight is locked.
+ * A clickable frame. Its text lives in a FontString that is created, with the
+ * system's default font object and centred on the button, by the first
+ * `SetText`, or supplied with `SetFontString`. Of the normal, pushed and
+ * disabled textures only the one for the current state is shown, falling back
+ * to the normal one; the highlight texture is shown while the mouse is over an
+ * enabled button or the highlight is locked. The text follows the font object
+ * of the state the same way: the disabled one while disabled, the highlight
+ * one while the highlight shows, else the normal one, and a state without a
+ * font object uses the normal one. A button given no font objects leaves its
+ * text's font alone.
  */
 export class Button extends Frame {
   protected override mouseEnabled = true;
   protected enabled = true;
   private fontString: FontString | null = null;
   private readonly textures: Record<TextureSlot, Texture | null> = { normal: null, pushed: null, highlight: null, disabled: null };
-  private readonly fontObjects: Record<FontSlot, unknown> = { normal: null, highlight: null, disabled: null };
+  private readonly fontObjects: Record<FontSlot, Font | null> = { normal: null, highlight: null, disabled: null };
   private state: (typeof BUTTON_STATES)[number] = "NORMAL";
   private stateLocked = false;
   private highlightLocked = false;
@@ -47,8 +51,9 @@ export class Button extends Frame {
   SetText(text: unknown): void {
     if (this.fontString === null) {
       const created = this.CreateFontString(undefined, "OVERLAY");
-      created.SetFont(DEFAULT_FONT.path, DEFAULT_FONT.height, DEFAULT_FONT.flags);
+      created.SetFontObject(this.system.defaultFont);
       this.fontString = this.centred(created);
+      this.refreshFont();
     }
     this.fontString.SetText(text);
   }
@@ -65,6 +70,7 @@ export class Button extends Frame {
     if (!(fontString instanceof FontString)) throw new WidgetError(`Usage: ${this.label()}:SetFontString(fontString)`);
     if (fontString.GetParent() !== this) fontString.SetParent(this);
     this.fontString = this.centred(fontString);
+    this.refreshFont();
   }
 
   /** Shows `value` as the texture of a button state: a path, a file id, or a texture, which is adopted and stretched over the button unless it has points. */
@@ -118,28 +124,41 @@ export class Button extends Frame {
     return this.textures.disabled;
   }
 
-  SetNormalFontObject(font: unknown): void {
-    this.fontObjects.normal = font ?? null;
+  private setSlotFont(slot: FontSlot, method: string, font: unknown): void {
+    this.fontObjects[slot] = this.system.resolveOptionalFont(font, `Usage: ${this.label()}:${method}(fontObject)`);
+    this.refreshFont();
   }
 
-  GetNormalFontObject(): unknown {
+  SetNormalFontObject(font: unknown): void {
+    this.setSlotFont("normal", "SetNormalFontObject", font);
+  }
+
+  GetNormalFontObject(): Font | null {
     return this.fontObjects.normal;
   }
 
   SetHighlightFontObject(font: unknown): void {
-    this.fontObjects.highlight = font ?? null;
+    this.setSlotFont("highlight", "SetHighlightFontObject", font);
   }
 
-  GetHighlightFontObject(): unknown {
+  GetHighlightFontObject(): Font | null {
     return this.fontObjects.highlight;
   }
 
   SetDisabledFontObject(font: unknown): void {
-    this.fontObjects.disabled = font ?? null;
+    this.setSlotFont("disabled", "SetDisabledFontObject", font);
   }
 
-  GetDisabledFontObject(): unknown {
+  GetDisabledFontObject(): Font | null {
     return this.fontObjects.disabled;
+  }
+
+  private refreshFont(): void {
+    const { normal, highlight, disabled } = this.fontObjects;
+    let font = normal;
+    if (!this.enabled) font = disabled ?? normal;
+    else if (this.hovered || this.highlightLocked) font = highlight ?? normal;
+    if (font !== null) this.fontString?.SetFontObject(font);
   }
 
   protected refreshVisuals(): void {
@@ -149,6 +168,7 @@ export class Button extends Frame {
     else if (this.state === "PUSHED") current = pushed ?? normal;
     for (const texture of [normal, pushed, disabled]) texture?.SetShown(texture === current);
     highlight?.SetShown((this.hovered && this.enabled) || this.highlightLocked);
+    this.refreshFont();
   }
 
   private setEnabledState(enabled: boolean): void {

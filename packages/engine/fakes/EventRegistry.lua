@@ -41,6 +41,7 @@ function EventRegistry:TriggerEvent(event, ...)
 end
 
 local eventFrame = CreateFrame("Frame")
+eventFrame:Hide()
 eventFrame:SetScript("OnEvent", function(_, event, ...)
   EventRegistry:TriggerEvent(event, ...)
 end)

@@ -92,6 +92,108 @@ describe("TOC", () => {
   });
 });
 
+describe("TOC load conditions", () => {
+  const toc = (...lines: string[]) => lines.join("\n");
+  const files = (tocText: string) => ({
+    "MyAddon/MyAddon.toc": tocText,
+    ...Object.fromEntries(["Always", "Camelot", "Standard", "Classic", "Mainline", "Locale", "German", "Both"].map((name) => [`MyAddon/${name}.lua`, `print('${name}')`])),
+  });
+
+  it("loads a file whose game type condition names this client's type and skips one that names another", async () => {
+    const session = await preview(
+      files(toc("Always.lua", "Camelot.lua [AllowLoadGameType camelot]", "Standard.lua [AllowLoadGameType standard]", "Classic.lua [AllowLoadGameType classic, standard]", "Mainline.lua [AllowLoadGameType mainline]")),
+    );
+    expect(session.printed).toEqual(["Always", "Camelot", "Mainline"]);
+    expect(session.result().errors).toEqual([]);
+  });
+
+  it("honours ExcludeLoadGameType and several groups on one line", async () => {
+    const session = await preview(
+      files(
+        toc(
+          "Always.lua [ExcludeLoadGameType standard, classic]",
+          "Camelot.lua [ExcludeLoadGameType camelot]",
+          "Standard.lua [AllowLoadGameType camelot][ExcludeLoadGameType classic, standard]",
+          "Classic.lua [AllowLoadGameType camelot] [ExcludeLoadGameType mainline]",
+          "Both.lua [AllowLoadGameType camelot, standard]\t[AllowLoadTextLocale enUS]",
+        ),
+      ),
+    );
+    expect(session.printed).toEqual(["Always", "Standard", "Both"]);
+  });
+
+  it("loads a file by text locale", async () => {
+    const session = await preview(
+      files(toc("Locale.lua [AllowLoadTextLocale enUS, enGB]", "German.lua [AllowLoadTextLocale deDE]", "Both.lua [AllowLoadTextLocale zhTW, zhCN, enUS]", "Always.lua [ExcludeLoadTextLocale enUS]")),
+    );
+    expect(session.printed).toEqual(["Locale", "Both"]);
+  });
+
+  it("compares condition names and values without regard to case and strips the condition from the file name", async () => {
+    const session = await preview(files(toc("Camelot.lua [allowloadgametype CAMELOT]", "Sub\\Missing.lua [AllowLoadGameType camelot]")));
+    expect(session.printed).toEqual(["Camelot"]);
+    expect(session.result().errors).toEqual([
+      { message: "Couldn't open MyAddon/Sub/Missing.lua", file: "MyAddon/Sub/Missing.lua", line: null, call: null, stack: null, phase: "load" },
+    ]);
+  });
+
+  it("skips a file with an unknown condition and records a load problem naming it", async () => {
+    const session = await preview(files(toc("Always.lua", "Camelot.lua [AllowLoadEnvironment Global]", "Locale.lua [AllowLoadGameType camelot][Frobnicate yes]")));
+    expect(session.printed).toEqual(["Always"]);
+    expect(session.result().errors).toEqual([
+      {
+        message: "MyAddon/MyAddon.toc:2: Unknown TOC load condition [AllowLoadEnvironment] on Camelot.lua",
+        file: "MyAddon/MyAddon.toc",
+        line: 2,
+        call: null,
+        stack: null,
+        phase: "load",
+      },
+      {
+        message: "MyAddon/MyAddon.toc:3: Unknown TOC load condition [Frobnicate] on Locale.lua",
+        file: "MyAddon/MyAddon.toc",
+        line: 3,
+        call: null,
+        stack: null,
+        phase: "load",
+      },
+    ]);
+  });
+
+  it("does not take a bracket inside a file name for a condition", async () => {
+    const session = await preview({ "MyAddon/MyAddon.toc": "[Odd]Name.lua", "MyAddon/[Odd]Name.lua": "print('odd')" });
+    expect(session.printed).toEqual(["odd"]);
+  });
+});
+
+describe("byte-order marks", () => {
+  it("are removed from Lua, XML and TOC files before they run or parse", async () => {
+    const session = await preview({
+      "MyAddon/MyAddon.toc": "\uFEFF## Title: Marked\nCore.lua\nFrames.xml",
+      "MyAddon/Core.lua": "\uFEFFprint('core', GetAddOnMetadata('MyAddon', 'Title'))",
+      "MyAddon/Frames.xml": "\uFEFF<Ui><Script file=\"Inner.lua\"/></Ui>",
+      "MyAddon/Inner.lua": "\uFEFFprint('inner')",
+    });
+    expect(session.printed).toEqual(["core Marked", "inner"]);
+    expect(session.result().errors).toEqual([]);
+  });
+
+  it("are removed from shipped fakes, addon fakes and the story", async () => {
+    const session = await preview(
+      {
+        "MyAddon/MyAddon.toc": "Core.lua",
+        "MyAddon/Core.lua": "print('core', Marker)",
+        "MyAddon/stories/fakes/mark.lua": "\uFEFFMarker = 'fake'",
+        "MyAddon/stories/run.story.lua": "\uFEFFprint('story')",
+      },
+      "MyAddon",
+      "run",
+    );
+    expect(session.printed).toEqual(["core fake", "story"]);
+    expect(session.result().errors).toEqual([]);
+  });
+});
+
 describe("AE1: an error partway through building a window", () => {
   it("leaves the frames created before SetHeight(nil) and records file, line and call", async () => {
     const result = (await preview(await fixtureAddon("WindowAddon"), "WindowAddon")).result();

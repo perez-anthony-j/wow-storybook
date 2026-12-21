@@ -6,11 +6,13 @@ import {
   type DrawLayer,
   type FrameNode,
 } from "@wow-storybook/contracts";
-import { checkEnum, checkNumber, luaTruthy, optionalNumber, optionalString } from "./args.ts";
+import { checkColor, checkEnum, checkNumber, colorResult, luaTruthy, optionalNumber, type ColorResult } from "./args.ts";
 import { WidgetError } from "./errors.ts";
+import { FontProperties } from "./font.ts";
+import type { Font } from "./fontobject.ts";
 import type { Frame } from "./frame.ts";
 import type { FrameSystem, TextureSize } from "./system.ts";
-import { layoutText, type FontSpec, type TextLayout } from "./text.ts";
+import { layoutText, type TextLayout } from "./text.ts";
 
 /** One stored `SetPoint`. `relativeTo` null means the screen. */
 export interface Anchor {
@@ -31,7 +33,6 @@ export interface ScreenRect {
 
 export type PointResult = [point: AnchorPoint, relativeTo: Region | null, relativePoint: AnchorPoint, x: number, y: number];
 export type RectResult = [left: number, bottom: number, width: number, height: number];
-export type ColorResult = [r: number, g: number, b: number, a: number];
 
 /** `type` is `GetObjectType()`; `chain` is every name `IsObjectType` accepts. */
 export interface ObjectTypes {
@@ -100,19 +101,6 @@ function pointPosition(rect: ScreenRect, point: AnchorPoint): [number, number] {
   return [rect.left + fx * rect.width, rect.bottom + fy * rect.height];
 }
 
-function checkColor(args: readonly unknown[], usage: string): Color {
-  return {
-    r: checkNumber(args[0], usage),
-    g: checkNumber(args[1], usage),
-    b: checkNumber(args[2], usage),
-    a: optionalNumber(args[3], 1, usage),
-  };
-}
-
-function colorResult(color: Color): ColorResult {
-  return [color.r, color.g, color.b, color.a];
-}
-
 export function checkDrawLayer(layer: unknown, subLevel: unknown, usage: string): [DrawLayer, number] {
   const drawLayer = layer === undefined || layer === null ? "ARTWORK" : checkEnum(layer, DrawLayerSchema.options, usage);
   const level = Math.trunc(optionalNumber(subLevel, 0, usage));
@@ -174,6 +162,10 @@ export abstract class Region {
 
   GetParent(): Frame | null {
     return this.parentFrame;
+  }
+
+  IsForbidden(): boolean {
+    return false;
   }
 
   private checkPoint(value: unknown, method: string): AnchorPoint {
@@ -549,11 +541,17 @@ export abstract class LayeredRegion extends Region {
 
 type TexCoords = [number, number, number, number, number, number, number, number];
 
+const BLEND_MODES = ["DISABLE", "BLEND", "ALPHAKEY", "ADD", "MOD"] as const;
+
 export abstract class TextureBase extends LayeredRegion {
   private file: string | number | null = null;
   private atlas: string | null = null;
   private color: Color | null = null;
   private texCoords: TexCoords = [0, 0, 0, 1, 1, 0, 1, 1];
+  private blendMode: (typeof BLEND_MODES)[number] = "BLEND";
+  private desaturation = 0;
+  private rotation = 0;
+  private readonly masks = new Set<MaskTexture>();
 
   SetTexture(file: unknown): void {
     if (file !== undefined && file !== null && typeof file !== "string" && typeof file !== "number") {
@@ -608,6 +606,59 @@ export abstract class TextureBase extends LayeredRegion {
 
   GetTexCoord(): TexCoords {
     return [...this.texCoords];
+  }
+
+  SetBlendMode(mode: unknown): void {
+    this.blendMode = checkEnum(mode, BLEND_MODES, `Usage: ${this.label()}:SetBlendMode("mode")`);
+  }
+
+  GetBlendMode(): string {
+    return this.blendMode;
+  }
+
+  SetDesaturated(desaturated: unknown): boolean {
+    this.desaturation = luaTruthy(desaturated) ? 1 : 0;
+    return true;
+  }
+
+  IsDesaturated(): boolean {
+    return this.desaturation > 0;
+  }
+
+  SetDesaturation(desaturation: unknown): void {
+    this.desaturation = Math.min(1, Math.max(0, checkNumber(desaturation, `Usage: ${this.label()}:SetDesaturation(desaturation)`)));
+  }
+
+  GetDesaturation(): number {
+    return this.desaturation;
+  }
+
+  AddMaskTexture(mask: unknown): void {
+    if (!(mask instanceof MaskTexture)) throw new WidgetError(`Usage: ${this.label()}:AddMaskTexture(maskTexture)`);
+    this.masks.add(mask);
+  }
+
+  RemoveMaskTexture(mask: unknown): void {
+    if (!(mask instanceof MaskTexture)) throw new WidgetError(`Usage: ${this.label()}:RemoveMaskTexture(maskTexture)`);
+    this.masks.delete(mask);
+  }
+
+  GetNumMaskTextures(): number {
+    return this.masks.size;
+  }
+
+  /** 1-based, in the order the masks were added. */
+  GetMaskTexture(index: unknown): MaskTexture | null {
+    return [...this.masks][checkNumber(index, `Usage: ${this.label()}:GetMaskTexture(index)`) - 1] ?? null;
+  }
+
+  /** Radians, counter-clockwise. */
+  SetRotation(radians: unknown): void {
+    this.rotation = checkNumber(radians, `Usage: ${this.label()}:SetRotation(radians)`);
+  }
+
+  GetRotation(): number {
+    return this.rotation;
   }
 
   private fileSize(): TextureSize | null {
@@ -751,42 +802,47 @@ export class Line extends TextureBase {
   }
 }
 
-export const JUSTIFY_H = ["LEFT", "CENTER", "RIGHT"] as const;
-export const JUSTIFY_V = ["TOP", "MIDDLE", "BOTTOM"] as const;
-
 /**
  * Text region. Without an explicit width (or two horizontal anchors) it takes
  * the width of its text; without an explicit height it takes the height of
- * its text laid out at its resolved width.
+ * its text laid out at its resolved width. Its font, colour, shadow,
+ * justification and spacing come from `SetFont` and the other setters, and
+ * from its font object for whatever they have not set.
  */
 export class FontString extends LayeredRegion {
-  private font: FontSpec | null = null;
+  private readonly style = new FontProperties("CENTER");
   private text = "";
-  private textColor: Color = WHITE;
-  private justifyH: (typeof JUSTIFY_H)[number] = "CENTER";
-  private justifyV: (typeof JUSTIFY_V)[number] = "MIDDLE";
   private wordWrap = true;
+  private nonSpaceWrap = false;
   private maxLines = 0;
-  private spacing = 0;
 
   protected objectTypes(): ObjectTypes {
     return FONT_STRING_TYPES;
   }
 
   SetFont(path: unknown, height: unknown, flags?: unknown): boolean {
-    const usage = `Usage: ${this.label()}:SetFont(font, height, flags)`;
-    if (typeof path !== "string") throw new WidgetError(usage);
-    this.font = { path, height: checkNumber(height, usage), flags: optionalString(flags, usage) ?? "" };
+    this.style.setFont(this.label(), path, height, flags);
     this.system.invalidate();
     return true;
   }
 
   GetFont(): [path: string, height: number, flags: string] | null {
-    return this.font === null ? null : [this.font.path, this.font.height, this.font.flags];
+    const font = this.style.font();
+    return font === null ? null : [font.path, font.height, font.flags];
+  }
+
+  /** Follows `font`, a font object or its global name, for whatever this string does not set itself. */
+  SetFontObject(font: unknown): void {
+    this.style.setObject(this.system.resolveOptionalFont(font, `Usage: ${this.label()}:SetFontObject(fontObject)`));
+    this.system.invalidate();
+  }
+
+  GetFontObject(): Font | null {
+    return this.style.object;
   }
 
   SetText(text: unknown): void {
-    if (this.font === null) throw new WidgetError(`${this.label()}:SetText(): Font not set`);
+    if (this.style.font() === null) throw new WidgetError(`${this.label()}:SetText(): Font not set`);
     if (text === undefined || text === null) this.text = "";
     else if (typeof text === "string" || typeof text === "number") this.text = String(text);
     else throw new WidgetError(`Usage: ${this.label()}:SetText(text)`);
@@ -798,27 +854,44 @@ export class FontString extends LayeredRegion {
   }
 
   SetTextColor(...args: unknown[]): void {
-    this.textColor = checkColor(args, `Usage: ${this.label()}:SetTextColor(r, g, b [, a])`);
+    this.style.setColor(this.label(), args);
   }
 
   GetTextColor(): ColorResult {
-    return colorResult(this.textColor);
+    return this.style.colorResult();
+  }
+
+  SetShadowColor(...args: unknown[]): void {
+    this.style.setShadowColor(this.label(), args);
+  }
+
+  GetShadowColor(): ColorResult {
+    return colorResult(this.style.shadowColor());
+  }
+
+  SetShadowOffset(x: unknown, y: unknown): void {
+    this.style.setShadowOffset(this.label(), x, y);
+  }
+
+  GetShadowOffset(): [x: number, y: number] {
+    const [x, y] = this.style.shadowOffset();
+    return [x, y];
   }
 
   SetJustifyH(justify: unknown): void {
-    this.justifyH = checkEnum(justify, JUSTIFY_H, `Usage: ${this.label()}:SetJustifyH(justifyH)`);
+    this.style.setJustifyH(this.label(), justify);
   }
 
   GetJustifyH(): string {
-    return this.justifyH;
+    return this.style.justifyH();
   }
 
   SetJustifyV(justify: unknown): void {
-    this.justifyV = checkEnum(justify, JUSTIFY_V, `Usage: ${this.label()}:SetJustifyV(justifyV)`);
+    this.style.setJustifyV(this.label(), justify);
   }
 
   GetJustifyV(): string {
-    return this.justifyV;
+    return this.style.justifyV();
   }
 
   SetWordWrap(wrap: unknown): void {
@@ -828,6 +901,15 @@ export class FontString extends LayeredRegion {
 
   CanWordWrap(): boolean {
     return this.wordWrap;
+  }
+
+  SetNonSpaceWrap(wrap: unknown): void {
+    this.nonSpaceWrap = luaTruthy(wrap);
+    this.system.invalidate();
+  }
+
+  CanNonSpaceWrap(): boolean {
+    return this.nonSpaceWrap;
   }
 
   SetMaxLines(maxLines: unknown): void {
@@ -840,21 +922,22 @@ export class FontString extends LayeredRegion {
   }
 
   SetSpacing(spacing: unknown): void {
-    this.spacing = checkNumber(spacing, `Usage: ${this.label()}:SetSpacing(spacing)`);
+    this.style.setSpacing(this.label(), spacing);
     this.system.invalidate();
   }
 
   GetSpacing(): number {
-    return this.spacing;
+    return this.style.spacing();
   }
 
   private layout(maxWidth: number | null): TextLayout {
-    if (this.font === null) return { lineWidths: [], width: 0, height: 0 };
-    return layoutText(this.system.measurer, this.text, this.font, {
+    const font = this.style.font();
+    if (font === null) return { lineWidths: [], width: 0, height: 0 };
+    return layoutText(this.system.measurer, this.text, font, {
       maxWidth,
       wordWrap: this.wordWrap,
       maxLines: this.maxLines,
-      spacing: this.spacing,
+      spacing: this.style.spacing(),
     });
   }
 
@@ -889,17 +972,18 @@ export class FontString extends LayeredRegion {
   }
 
   override snapshotNode(): FrameNode {
+    const font = this.style.font();
     return {
       ...super.snapshotNode(),
       text: this.text,
-      textColor: { ...this.textColor },
-      font: this.font?.path ?? null,
-      fontHeight: this.font?.height ?? null,
-      fontFlags: this.font?.flags ?? null,
+      textColor: { ...this.style.color() },
+      font: font?.path ?? null,
+      fontHeight: font?.height ?? null,
+      fontFlags: font?.flags ?? null,
       stringWidth: this.GetStringWidth() * this.GetEffectiveScale(),
       stringHeight: this.GetStringHeight() * this.GetEffectiveScale(),
-      justifyH: this.justifyH,
-      justifyV: this.justifyV,
+      justifyH: this.style.justifyH(),
+      justifyV: this.style.justifyV(),
     };
   }
 }

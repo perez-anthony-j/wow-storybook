@@ -1,5 +1,5 @@
-import { FrameStrataSchema, type FrameNode, type FrameStrata } from "@wow-storybook/contracts";
-import { checkEnum, checkNumber, luaTruthy, optionalString } from "./args.ts";
+import { AnchorPointSchema, FrameStrataSchema, type AnchorPoint, type FrameNode, type FrameStrata } from "@wow-storybook/contracts";
+import { checkEnum, checkNumber, luaTruthy, optionalNumber, optionalString } from "./args.ts";
 import { WidgetError } from "./errors.ts";
 import {
   FontString,
@@ -42,6 +42,11 @@ export class Frame extends Region {
   private keyboardEnabled = false;
   private movable = false;
   private clampedToScreen = false;
+  private userPlaced = false;
+  private resizable = false;
+  private resizeBounds: readonly [minWidth: number, minHeight: number, maxWidth: number | null, maxHeight: number | null] = [0, 0, null, null];
+  private propagateKeyboard = false;
+  private readonly attributes = new Map<string, unknown>();
   private hitInsets: readonly [left: number, right: number, top: number, bottom: number] = [0, 0, 0, 0];
   private dragButtons: ReadonlySet<string> = new Set();
   private scrollOwner: ScrollFrame | null = null;
@@ -123,10 +128,16 @@ export class Frame extends Region {
     return new Line(this.system, optionalString(name, usage), this, layer, level);
   }
 
-  CreateFontString(name?: unknown, drawLayer?: unknown): FontString {
+  /** A template that names font objects, comma separated, gives the font string the last of them that exists; other templates are ignored. */
+  CreateFontString(name?: unknown, drawLayer?: unknown, template?: unknown): FontString {
     const usage = `Usage: ${this.label()}:CreateFontString([name, drawLayer, templateName])`;
     const [layer, level] = checkDrawLayer(drawLayer, undefined, usage);
-    return new FontString(this.system, optionalString(name, usage), this, layer, level);
+    const fontString = new FontString(this.system, optionalString(name, usage), this, layer, level);
+    for (const fontName of (optionalString(template, usage) ?? "").split(",")) {
+      const font = this.system.findFont(fontName.trim());
+      if (font !== undefined) fontString.SetFontObject(font);
+    }
+    return fontString;
   }
 
   private applyStrata(strata: FrameStrata): void {
@@ -288,9 +299,75 @@ export class Frame extends Region {
     return this.clampedToScreen;
   }
 
+  SetUserPlaced(userPlaced: unknown): void {
+    this.userPlaced = luaTruthy(userPlaced);
+  }
+
+  IsUserPlaced(): boolean {
+    return this.userPlaced;
+  }
+
+  SetResizable(resizable: unknown): void {
+    this.resizable = luaTruthy(resizable);
+  }
+
+  IsResizable(): boolean {
+    return this.resizable;
+  }
+
+  /** The maximum width and height may be left out for no maximum. */
+  SetResizeBounds(minWidth: unknown, minHeight: unknown, maxWidth?: unknown, maxHeight?: unknown): void {
+    const usage = `Usage: ${this.label()}:SetResizeBounds(minWidth, minHeight [, maxWidth, maxHeight])`;
+    const maximum = (value: unknown) => (value === undefined || value === null ? null : checkNumber(value, usage));
+    this.resizeBounds = [optionalNumber(minWidth, 0, usage), optionalNumber(minHeight, 0, usage), maximum(maxWidth), maximum(maxHeight)];
+  }
+
+  GetResizeBounds(): [minWidth: number, minHeight: number, maxWidth: number | null, maxHeight: number | null] {
+    return [...this.resizeBounds];
+  }
+
+  /** Sets the size, held between the resize bounds. */
+  resizeTo(width: number, height: number): void {
+    const [minWidth, minHeight, maxWidth, maxHeight] = this.resizeBounds;
+    this.SetSize(Math.min(maxWidth ?? Infinity, Math.max(minWidth, width)), Math.min(maxHeight ?? Infinity, Math.max(minHeight, height)));
+  }
+
+  SetPropagateKeyboardInput(propagate: unknown): void {
+    this.propagateKeyboard = luaTruthy(propagate);
+  }
+
+  GetPropagateKeyboardInput(): boolean {
+    return this.propagateKeyboard;
+  }
+
+  /** Setting an attribute to a value it does not hold runs `OnAttributeChanged` with the name and the new value; nil removes it. */
+  SetAttribute(name: unknown, value?: unknown): void {
+    if (typeof name !== "string") throw new WidgetError(`Usage: ${this.label()}:SetAttribute("name", value)`);
+    const previous = this.attributes.get(name);
+    if (value === undefined || value === null) this.attributes.delete(name);
+    else this.attributes.set(name, value);
+    if (!Object.is(previous, value ?? undefined)) this.system.scripts.runScript(this, "OnAttributeChanged", [name, value ?? null]);
+  }
+
+  GetAttribute(name: unknown): unknown {
+    if (typeof name !== "string") throw new WidgetError(`Usage: ${this.label()}:GetAttribute("name")`);
+    return this.attributes.get(name) ?? null;
+  }
+
   /** Follows the pointer until `StopMovingOrSizing`, when the frame is movable. */
   StartMoving(): void {
     this.system.input.startMoving(this);
+  }
+
+  /**
+   * Resizes the frame from the corner or edge `point` (bottom right by
+   * default) as the pointer moves, until `StopMovingOrSizing`, when the frame
+   * is resizable. Only the size changes; the anchors stay as they are.
+   */
+  StartSizing(point?: unknown): void {
+    const usage = `Usage: ${this.label()}:StartSizing(["point"])`;
+    const corner: AnchorPoint = point === undefined || point === null ? "BOTTOMRIGHT" : checkEnum(point, AnchorPointSchema.options, usage);
+    this.system.input.startSizing(this, corner);
   }
 
   StopMovingOrSizing(): void {

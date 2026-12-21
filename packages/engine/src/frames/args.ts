@@ -1,3 +1,4 @@
+import type { Color } from "@wow-storybook/contracts";
 import { WidgetError } from "./errors.ts";
 
 function luaNumber(value: unknown): number | null {
@@ -36,4 +37,19 @@ export function checkEnum<T extends string>(value: unknown, options: readonly T[
 
 export function luaTruthy(value: unknown): boolean {
   return value !== undefined && value !== null && value !== false;
+}
+
+export type ColorResult = [r: number, g: number, b: number, a: number];
+
+export function checkColor(args: readonly unknown[], usage: string): Color {
+  return {
+    r: checkNumber(args[0], usage),
+    g: checkNumber(args[1], usage),
+    b: checkNumber(args[2], usage),
+    a: optionalNumber(args[3], 1, usage),
+  };
+}
+
+export function colorResult(color: Color): ColorResult {
+  return [color.r, color.g, color.b, color.a];
 }

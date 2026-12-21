@@ -1,6 +1,8 @@
 --- Chat. Messages sent to players or channels go nowhere, addon message
 --- prefixes are remembered, and `DEFAULT_CHAT_FRAME` and `UIErrorsFrame` are
---- frames whose `AddMessage` discards the text.
+--- frames whose `AddMessage` discards the text: a 430 by 120 chat frame at
+--- the bottom left of the screen and a 512 by 60 error frame below the top
+--- edge.
 
 local prefixes = {}
 
@@ -36,9 +38,13 @@ local function addMessage() end
 
 DEFAULT_CHAT_FRAME = CreateFrame("Frame", "ChatFrame1", UIParent)
 DEFAULT_CHAT_FRAME.AddMessage = addMessage
+DEFAULT_CHAT_FRAME:SetSize(430, 120)
+DEFAULT_CHAT_FRAME:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", 32, 95)
 SELECTED_CHAT_FRAME = DEFAULT_CHAT_FRAME
 
 CreateFrame("Frame", "UIErrorsFrame", UIParent).AddMessage = addMessage
+UIErrorsFrame:SetSize(512, 60)
+UIErrorsFrame:SetPoint("TOP", UIParent, "TOP", 0, -122)
 
 ChatFrameUtil = {}
 
