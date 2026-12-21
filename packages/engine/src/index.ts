@@ -9,3 +9,18 @@ export {
   type PreviewOptions,
   type PreviewSession,
 } from "./loader/preview.ts";
+export {
+  TemplateRegistry,
+  XmlSyntaxError,
+  parseXml,
+  planXmlLoad,
+  readUi,
+  type FrameDefinition,
+  type LoadPlan,
+  type LoadStep,
+  type RegionDefinition,
+  type TemplateDefinition,
+  type UiDocument,
+  type XmlDocument,
+  type XmlProblem,
+} from "./xml/index.ts";

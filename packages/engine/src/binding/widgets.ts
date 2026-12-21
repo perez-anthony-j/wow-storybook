@@ -96,7 +96,8 @@ export class WidgetBinding implements ScriptHost {
   readonly system: FrameSystem;
   private readonly lua: LuaRuntime;
   private readonly errors: ErrorLog;
-  private readonly callerStack: () => string;
+  /** Returns the traceback of the Lua code that called the running host function. */
+  readonly callerStack: () => string;
   private readonly tables = new Map<Region, LuaTableRef>();
   private readonly regions = new Map<LuaTableRef, Region>();
   private readonly metatables = new Map<Function, LuaTableRef>();
@@ -105,7 +106,6 @@ export class WidgetBinding implements ScriptHost {
   private readonly scripts = new Map<Frame, Map<string, ScriptEntry>>();
   private readonly eventFrames = new Map<string, Frame[]>();
   private allEventFrames: Frame[] = [];
-  private readonly reportedTemplates = new Set<string>();
 
   /** `callerStack` returns the traceback of the Lua code that called the running host function. */
   constructor(lua: LuaRuntime, system: FrameSystem, errors: ErrorLog, callerStack: () => string) {
@@ -140,11 +140,24 @@ export class WidgetBinding implements ScriptHost {
     return table;
   }
 
-  /** `CreateFrame(frameType [, name, parent, template, id])`. Templates are reported once each and skipped. */
-  createFrame(frameType: LuaValue | undefined, name: LuaValue | undefined, parent: LuaValue | undefined, template: LuaValue | undefined): LuaTableRef {
-    const frame = this.system.CreateFrame(frameType, name, this.fromLua(parent));
-    if (typeof template === "string") this.reportTemplates(template);
-    return this.tableOf(frame);
+  /** The region whose Lua table is `value`, or null when `value` is not a widget table. */
+  regionOf(value: LuaValue | undefined): Region | null {
+    return isTable(value) ? (this.regions.get(value) ?? null) : null;
+  }
+
+  /** `CreateFrame(frameType [, name, parent])` without templates. */
+  createFrame(frameType: LuaValue | undefined, name: LuaValue | undefined, parent: LuaValue | undefined): Frame {
+    return this.system.CreateFrame(frameType, name, this.fromLua(parent));
+  }
+
+  /** Sets the handler of `script` on `frame`, as `SetScript` does. Returns false when the frame has no such script. */
+  setHandler(frame: Frame, script: string, handler: LuaFunctionRef): boolean {
+    const name = this.supportedScript(frame, script);
+    if (name === null) return false;
+    const entries = this.scripts.get(frame) ?? new Map<string, ScriptEntry>();
+    this.scripts.set(frame, entries);
+    entries.set(name, { handler, hooks: [] });
+    return true;
   }
 
   /** Runs `OnEvent` on every frame registered for `event`, in registration order. */
@@ -169,14 +182,6 @@ export class WidgetBinding implements ScriptHost {
     const luaArgs = args.map((arg) => this.toLua(arg));
     const handlers = entry.handler === null ? [...entry.hooks] : [entry.handler, ...entry.hooks];
     for (const handler of handlers) this.errors.call(phase, handler, [self, ...luaArgs]);
-  }
-
-  private reportTemplates(templates: string): void {
-    for (const template of templates.split(",").map((name) => name.trim())) {
-      if (template === "" || this.reportedTemplates.has(template)) continue;
-      this.reportedTemplates.add(template);
-      this.errors.recordAt(`CreateFrame(): template "${template}" is not available (templates are not implemented yet)`, "CreateFrame", this.callerStack());
-    }
   }
 
   private metatableFor(region: Region): LuaTableRef {

@@ -144,7 +144,7 @@ describe("TemplateRegistry resolution", () => {
 
   it("reports unknown templates by element and file, and still applies the rest", () => {
     const { definition, problems } = resolve("Orphan");
-    expect(problems.map((problem) => problem.message)).toEqual([`${FILE}:89: Couldn't find inherited template "MissingTemplate" for <Frame name="Orphan">`]);
+    expect(problems.map((problem) => problem.message)).toEqual([`${FILE}:89: Couldn't find inherited node "MissingTemplate" for <Frame name="Orphan">`]);
     expect(problems[0]).toMatchObject({ file: FILE, line: 89 });
     expect(definition.mixins).toEqual(["BaseMixin"]);
   });

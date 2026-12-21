@@ -1,0 +1,712 @@
+import type { LuaFunctionRef, LuaRuntime, LuaTableRef, LuaValue } from "@wow-storybook/contracts";
+import { FontString, Frame, Region, Slider, StatusBar, Texture, WidgetError, type FrameSystem, type LayeredRegion } from "../frames/index.ts";
+import {
+  TemplateRegistry,
+  type AnchorDefinition,
+  type ColorDefinition,
+  type FontDefinition,
+  type FontStringDefinition,
+  type FrameDefinition,
+  type KeyValueDefinition,
+  type LoadPlan,
+  type ObjectDefinition,
+  type RegionDefinition,
+  type ScriptAction,
+  type SourceLocation,
+  type TextureDefinition,
+} from "../xml/index.ts";
+import type { ErrorLog } from "./errors.ts";
+import { isFunction, isTable, type WidgetBinding } from "./widgets.ts";
+
+const XML_HELPERS_LUA = `
+local G, pairs, type, select = _G, pairs, type, select
+
+local function mixin(object, name)
+  local source = G[name]
+  if type(source) ~= "table" then
+    return false
+  end
+  for key, value in pairs(source) do
+    object[key] = value
+  end
+  return true
+end
+
+local function append(parent, key, value)
+  local list = parent[key]
+  if list == nil then
+    list = {}
+    parent[key] = list
+  end
+  list[#list + 1] = value
+end
+
+local function chain(...)
+  local handlers, count = { ... }, select("#", ...)
+  return function(...)
+    for index = 1, count do
+      handlers[index](...)
+    end
+  end
+end
+
+local function method(name)
+  return function(self, ...)
+    return self[name](self, ...)
+  end
+end
+
+return mixin, append, chain, method
+`;
+
+const HANDLER_PARAMETERS: ReadonlyMap<string, string> = new Map([
+  ["OnLoad", ""],
+  ["OnShow", ""],
+  ["OnHide", ""],
+  ["OnEnable", ""],
+  ["OnDisable", ""],
+  ["OnEvent", "event, ..."],
+  ["OnUpdate", "elapsed"],
+  ["OnSizeChanged", "width, height"],
+  ["OnEnter", "motion"],
+  ["OnLeave", "motion"],
+  ["OnMouseDown", "button"],
+  ["OnMouseUp", "button, upInside"],
+  ["OnMouseWheel", "delta"],
+  ["OnDragStart", "button"],
+  ["OnDragStop", ""],
+  ["OnReceiveDrag", ""],
+  ["OnKeyDown", "key"],
+  ["OnKeyUp", "key"],
+  ["OnChar", "text"],
+  ["OnAttributeChanged", "name, value"],
+  ["OnClick", "button, down"],
+  ["PreClick", "button, down"],
+  ["PostClick", "button, down"],
+  ["OnDoubleClick", "button"],
+  ["OnValueChanged", "value, userInput"],
+  ["OnMinMaxChanged", "min, max"],
+  ["OnTextChanged", "userInput"],
+  ["OnEnterPressed", ""],
+  ["OnEscapePressed", ""],
+  ["OnTabPressed", ""],
+  ["OnSpacePressed", ""],
+  ["OnArrowPressed", "key"],
+  ["OnEditFocusGained", ""],
+  ["OnEditFocusLost", ""],
+  ["OnCursorChanged", "x, y, width, height"],
+  ["OnVerticalScroll", "offset"],
+  ["OnHorizontalScroll", "offset"],
+  ["OnScrollRangeChanged", "xrange, yrange"],
+  ["OnHyperlinkClick", "link, text, button, region, left, bottom, width, height"],
+  ["OnHyperlinkEnter", "link, text, region, left, bottom, width, height"],
+  ["OnHyperlinkLeave", ""],
+]);
+
+const PROPERTY_METHODS: ReadonlyMap<string, string> = new Map([
+  ["alpha", "SetAlpha"],
+  ["scale", "SetScale"],
+  ["ignoreParentAlpha", "SetIgnoreParentAlpha"],
+  ["ignoreParentScale", "SetIgnoreParentScale"],
+  ["id", "SetID"],
+  ["frameStrata", "SetFrameStrata"],
+  ["frameLevel", "SetFrameLevel"],
+  ["drawLayer", "SetDrawLayer"],
+  ["useParentLevel", "SetUsingParentLevel"],
+  ["fixedFrameStrata", "SetFixedFrameStrata"],
+  ["fixedFrameLevel", "SetFixedFrameLevel"],
+  ["toplevel", "SetToplevel"],
+  ["enableMouse", "EnableMouse"],
+  ["enableMouseClicks", "SetMouseClickEnabled"],
+  ["enableMouseMotion", "SetMouseMotionEnabled"],
+  ["enableKeyboard", "EnableKeyboard"],
+  ["propagateMouseInput", "SetPropagateMouseInput"],
+  ["movable", "SetMovable"],
+  ["resizable", "SetResizable"],
+  ["clampedToScreen", "SetClampedToScreen"],
+  ["clipChildren", "SetClipsChildren"],
+  ["flattenRenderLayers", "SetFlattensRenderLayers"],
+  ["dontSavePosition", "SetDontSavePosition"],
+  ["motionScriptsWhileDisabled", "SetMotionScriptsWhileDisabled"],
+  ["hyperlinksEnabled", "SetHyperlinksEnabled"],
+  ["autoFocus", "SetAutoFocus"],
+  ["multiLine", "SetMultiLine"],
+  ["numeric", "SetNumeric"],
+  ["password", "SetPassword"],
+  ["letters", "SetMaxLetters"],
+  ["historyLines", "SetHistoryLines"],
+  ["orientation", "SetOrientation"],
+  ["defaultValue", "SetValue"],
+  ["valueStep", "SetValueStep"],
+  ["obeyStepOnDrag", "SetObeyStepOnDrag"],
+  ["reverseFill", "SetReverseFill"],
+  ["reverse", "SetReverse"],
+  ["drawSwipe", "SetDrawSwipe"],
+  ["drawEdge", "SetDrawEdge"],
+  ["drawBling", "SetDrawBling"],
+  ["hideCountdownNumbers", "SetHideCountdownNumbers"],
+  ["file", "SetTexture"],
+  ["alphaMode", "SetBlendMode"],
+  ["horizTile", "SetHorizTile"],
+  ["vertTile", "SetVertTile"],
+  ["hWrapMode", "SetHorizWrapMode"],
+  ["vWrapMode", "SetVertWrapMode"],
+  ["desaturated", "SetDesaturated"],
+  ["snapToPixelGrid", "SetSnapToPixelGrid"],
+  ["texelSnappingBias", "SetTexelSnappingBias"],
+  ["rotation", "SetRotation"],
+  ["thickness", "SetThickness"],
+  ["justifyH", "SetJustifyH"],
+  ["justifyV", "SetJustifyV"],
+  ["maxLines", "SetMaxLines"],
+  ["wordwrap", "SetWordWrap"],
+  ["nonspacewrap", "SetNonSpaceWrap"],
+  ["indented", "SetIndentedWordWrap"],
+  ["spacing", "SetSpacing"],
+]);
+
+const SEPARATELY_APPLIED = new Set([
+  "parent",
+  "parentKey",
+  "parentArray",
+  "hidden",
+  "setAllPoints",
+  "text",
+  "atlas",
+  "useAtlasSize",
+  "minValue",
+  "maxValue",
+  "registerForClicks",
+  "registerForDrag",
+  "font",
+  "outline",
+  "monochrome",
+]);
+
+const TEXTURE_SLOTS: ReadonlyMap<string, readonly [method: string, layer: string]> = new Map([
+  ["NormalTexture", ["SetNormalTexture", "ARTWORK"]],
+  ["PushedTexture", ["SetPushedTexture", "ARTWORK"]],
+  ["DisabledTexture", ["SetDisabledTexture", "ARTWORK"]],
+  ["HighlightTexture", ["SetHighlightTexture", "HIGHLIGHT"]],
+  ["CheckedTexture", ["SetCheckedTexture", "ARTWORK"]],
+  ["DisabledCheckedTexture", ["SetDisabledCheckedTexture", "ARTWORK"]],
+]);
+
+const SLOT_METHODS: ReadonlyMap<string, string> = new Map([
+  ["ButtonText", "SetFontString"],
+  ["NormalFont", "SetNormalFontObject"],
+  ["HighlightFont", "SetHighlightFontObject"],
+  ["DisabledFont", "SetDisabledFontObject"],
+  ["BarColor", "SetStatusBarColor"],
+  ["HitRectInsets", "SetHitRectInsets"],
+  ["TextInsets", "SetTextInsets"],
+  ["PushedTextOffset", "SetPushedTextOffset"],
+  ["ScrollChild", "SetScrollChild"],
+]);
+
+const OUTLINES: ReadonlyMap<string, string> = new Map([
+  ["NONE", ""],
+  ["NORMAL", "OUTLINE"],
+  ["THICK", "THICKOUTLINE"],
+]);
+
+function label(definition: ObjectDefinition): string {
+  return definition.name === null ? `<${definition.type}>` : `<${definition.type} name="${definition.name}">`;
+}
+
+function fontFlags(outline: string | undefined, monochrome: boolean | undefined): string {
+  const flags = [OUTLINES.get((outline ?? "NONE").toUpperCase()) ?? outline ?? "", monochrome === true ? "MONOCHROME" : ""];
+  return flags.filter((flag) => flag !== "").join(", ");
+}
+
+function scriptSource(source: string, at: SourceLocation, parameters: string | null): string {
+  const padding = "\n".repeat(at.line - 1);
+  return parameters === null ? padding + source : `${padding}return function(${["self", parameters].filter((part) => part !== "").join(", ")}) ${source}\nend`;
+}
+
+/**
+ * Runs XML load plans and creates frames from definitions. One instance
+ * holds the templates and fonts of a preview session. Problems that do not
+ * stop the file (unknown templates, attributes the frame model cannot apply,
+ * missing mixins or functions) are recorded as load errors naming the
+ * element, file and line, and the rest of the frame is still built.
+ */
+export class XmlLoader {
+  readonly templates = new TemplateRegistry();
+  private readonly lua: LuaRuntime;
+  private readonly widgets: WidgetBinding;
+  private readonly errors: ErrorLog;
+  private readonly system: FrameSystem;
+  private readonly fonts = new Map<string, FontDefinition>();
+  private readonly reported = new Set<string>();
+  private readonly mixin: LuaFunctionRef;
+  private readonly append: LuaFunctionRef;
+  private readonly chain: LuaFunctionRef;
+  private readonly method: LuaFunctionRef;
+
+  constructor(lua: LuaRuntime, widgets: WidgetBinding, errors: ErrorLog) {
+    this.lua = lua;
+    this.widgets = widgets;
+    this.errors = errors;
+    this.system = widgets.system;
+    const [mixin, append, chain, method] = lua.run(XML_HELPERS_LUA, "=xml").values;
+    if (!isFunction(mixin) || !isFunction(append) || !isFunction(chain) || !isFunction(method)) throw new Error("XML helpers did not return their functions");
+    this.mixin = mixin;
+    this.append = append;
+    this.chain = chain;
+    this.method = method;
+  }
+
+  /**
+   * Performs the steps of `plan` in order. Lua files get `args` as their
+   * varargs; inline scripts and script bodies are compiled with the XML file
+   * as chunk name and their own line numbers.
+   */
+  run(plan: LoadPlan, args: LuaValue[]): void {
+    for (const problem of plan.problems) this.errors.record({ message: problem.message, file: problem.file, line: problem.line, call: null, stack: null });
+    for (const { element, attribute, file, line } of plan.unrecognised) {
+      this.report({ file, line }, attribute === null ? `Unrecognized XML: <${element}>` : `Unrecognized XML attribute: ${attribute} on <${element}>`);
+    }
+    for (const step of plan.steps) {
+      switch (step.kind) {
+        case "lua":
+          this.errors.run("load", step.source, step.path, args);
+          break;
+        case "inlineScript":
+          this.errors.run("load", scriptSource(step.source, step.at, null), step.at.file);
+          break;
+        case "template":
+          this.templates.register(step.definition);
+          break;
+        case "font": {
+          const font = step.definition.kind === "font" ? step.definition : step.definition.members[0]?.font;
+          if (font !== undefined) this.fonts.set(step.definition.name.toLowerCase(), font);
+          break;
+        }
+        case "frame":
+          this.instantiate(step.definition);
+          break;
+      }
+    }
+  }
+
+  /**
+   * `CreateFrame(frameType [, name, parent, templates])`. An unknown template
+   * raises the client's error before the frame is created.
+   */
+  createFrame(frameType: LuaValue | undefined, name: LuaValue | undefined, parent: LuaValue | undefined, templates: LuaValue | undefined): LuaTableRef {
+    const inherits = typeof templates === "string" ? templates.split(",").map((template) => template.trim()).filter((template) => template !== "") : [];
+    for (const template of inherits) {
+      if (this.templates.get(template) === null) throw new WidgetError(`CreateFrame(): Couldn't find inherited node "${template}"`);
+    }
+    const frame = this.widgets.createFrame(frameType, name, parent);
+    if (inherits.length > 0) {
+      const caller = /^\s*(.+?):(\d+):/.exec(this.widgets.callerStack());
+      const at = { file: caller?.[1] ?? "CreateFrame", line: Number(caller?.[2] ?? 0) };
+      const resolved = this.resolve({
+        kind: "frame",
+        type: frame.GetObjectType(),
+        at,
+        name: null,
+        virtual: false,
+        intrinsic: false,
+        inherits,
+        mixins: [],
+        secureMixins: [],
+        properties: {},
+        extraAttributes: new Map(),
+        size: null,
+        anchors: [],
+        keyValues: [],
+        scripts: [],
+        animations: [],
+        extraChildren: [],
+        layers: [],
+        frames: [],
+        frameAttributes: [],
+        widgetChildren: new Map(),
+      });
+      const created: Frame[] = [];
+      const anchors: Array<() => void> = [];
+      this.applyFrame(frame, resolved, created, anchors);
+      for (const apply of anchors) apply();
+      this.loaded(created);
+    }
+    return this.widgets.tableOf(frame);
+  }
+
+  private instantiate(definition: FrameDefinition): void {
+    const resolved = this.resolve(definition);
+    const created: Frame[] = [];
+    const anchors: Array<() => void> = [];
+    this.build(resolved, null, created, anchors);
+    for (const apply of anchors) apply();
+    this.loaded(created);
+  }
+
+  private resolve(definition: FrameDefinition): FrameDefinition {
+    const { definition: resolved, problems } = this.templates.resolveFrame(definition);
+    for (const problem of problems) this.errors.record({ message: problem.message, file: problem.file, line: problem.line, call: null, stack: null });
+    return resolved;
+  }
+
+  private loaded(created: readonly Frame[]): void {
+    for (const frame of created) this.widgets.runScript(frame, "OnLoad", [], this.errors.phase);
+    for (const frame of created) if (frame.IsVisible()) this.widgets.runScript(frame, "OnShow", [], this.errors.phase);
+  }
+
+  private build(definition: FrameDefinition, parent: Frame | null, created: Frame[], anchors: Array<() => void>): Frame | null {
+    let owner = parent;
+    const parentName = definition.properties.parent;
+    if (parentName !== undefined) {
+      owner = this.system.resolveFrame(this.substitute(parentName, parent));
+      if (owner === null) this.report(definition.at, `${label(definition)} parent "${parentName}" does not exist`);
+    }
+    let frame: Frame;
+    try {
+      frame = this.system.CreateFrame(definition.type, definition.name === null ? null : this.substitute(definition.name, owner), owner);
+    } catch (error) {
+      if (!(error instanceof WidgetError)) throw error;
+      this.report(definition.at, `${label(definition)} could not be created: ${error.message}`);
+      return null;
+    }
+    this.applyFrame(frame, definition, created, anchors);
+    return frame;
+  }
+
+  private applyFrame(frame: Frame, definition: FrameDefinition, created: Frame[], anchors: Array<() => void>): void {
+    this.applyObject(frame, definition);
+    const { properties } = definition;
+    if (properties.minValue !== undefined || properties.maxValue !== undefined) {
+      if (frame instanceof Slider || frame instanceof StatusBar) {
+        const [min, max] = frame.GetMinMaxValues();
+        this.call(frame, definition, "minValue", "SetMinMaxValues", [properties.minValue ?? min, properties.maxValue ?? max]);
+      } else {
+        this.report(definition.at, `${label(definition)} attribute minValue is not supported`);
+      }
+    }
+    for (const attribute of ["registerForClicks", "registerForDrag"] as const) {
+      const value = properties[attribute];
+      const method = attribute === "registerForClicks" ? "RegisterForClicks" : "RegisterForDrag";
+      if (value !== undefined) this.call(frame, definition, attribute, method, value.split(",").map((part) => part.trim()));
+    }
+    anchors.push(() => this.applyAnchors(frame, definition));
+    if (properties.text !== undefined) this.applyText(frame, definition, properties.text);
+    for (const [slot, child] of definition.widgetChildren) {
+      switch (child.kind) {
+        case "texture":
+          this.applySlotTexture(frame, definition, slot, child.definition);
+          break;
+        case "fontString": {
+          const fontString = this.createRegion(frame, child.definition, "OVERLAY", 0);
+          if (fontString === null) break;
+          this.applyRegion(fontString, child.definition);
+          this.applyAnchors(fontString, child.definition);
+          this.slot(frame, definition, slot, [fontString]);
+          break;
+        }
+        case "frame": {
+          const scrollChild = this.build(child.definition, frame, created, anchors);
+          if (scrollChild !== null) this.slot(frame, definition, slot, [scrollChild]);
+          break;
+        }
+        case "font":
+          this.slot(frame, definition, slot, [child.style]);
+          break;
+        case "color": {
+          const color = this.color(child.color, definition);
+          if (color !== null) this.slot(frame, definition, slot, color);
+          break;
+        }
+        case "insets":
+          this.slot(frame, definition, slot, [child.insets.left, child.insets.right, child.insets.top, child.insets.bottom]);
+          break;
+        case "offset":
+          this.slot(frame, definition, slot, [child.offset.x ?? 0, child.offset.y ?? 0]);
+          break;
+      }
+    }
+    for (const layer of definition.layers) {
+      for (const regionDefinition of layer.regions) {
+        const region = this.createRegion(frame, regionDefinition, layer.level, layer.subLevel);
+        if (region === null) continue;
+        this.applyRegion(region, regionDefinition);
+        anchors.push(() => this.applyAnchors(region, regionDefinition));
+      }
+    }
+    for (const child of definition.frames) this.build(child, frame, created, anchors);
+    if (definition.frameAttributes.length > 0) this.report(definition.at, `${label(definition)} <Attributes> are not supported`);
+    this.applyScripts(frame, definition);
+    created.push(frame);
+  }
+
+  private applyObject(region: Region, definition: FrameDefinition | RegionDefinition): void {
+    const table = this.widgets.tableOf(region);
+    const parent = region.GetParent();
+    const { parentKey, parentArray, hidden } = definition.properties;
+    if (parent !== null && parentKey !== undefined) this.lua.setField(this.widgets.tableOf(parent), parentKey, table);
+    if (parent !== null && parentArray !== undefined) this.lua.call(this.append, [this.widgets.tableOf(parent), parentArray, table]);
+    for (const mixin of definition.mixins) {
+      if (this.lua.call(this.mixin, [table, mixin]).values[0] !== true) this.report(definition.at, `${label(definition)} mixin "${mixin}" is not a table`);
+    }
+    if (definition.secureMixins.length > 0) this.report(definition.at, `${label(definition)} secureMixin is not supported`);
+    for (const keyValue of definition.keyValues) this.applyKeyValue(table, keyValue, definition);
+    for (const [attribute, value] of Object.entries(definition.properties)) {
+      if (SEPARATELY_APPLIED.has(attribute)) continue;
+      const method = PROPERTY_METHODS.get(attribute);
+      if (method === undefined) this.report(definition.at, `${label(definition)} attribute ${attribute} is not supported`);
+      else this.call(region, definition, attribute, method, [value]);
+    }
+    if (hidden !== undefined) this.call(region, definition, "hidden", "SetShown", [!hidden]);
+    const { size } = definition;
+    if (size?.x !== null && size?.x !== undefined) this.call(region, definition, "Size", "SetWidth", [size.x]);
+    if (size?.y !== null && size?.y !== undefined) this.call(region, definition, "Size", "SetHeight", [size.y]);
+    if (definition.animations.length > 0) this.report(definition.at, `${label(definition)} <Animations> are not supported`);
+  }
+
+  private applyKeyValue(table: LuaTableRef, keyValue: KeyValueDefinition, definition: ObjectDefinition): void {
+    const key = keyValue.keyType === "number" ? Number(keyValue.key) : keyValue.key;
+    let value: LuaValue;
+    switch (keyValue.type ?? "string") {
+      case "string":
+        value = keyValue.value;
+        break;
+      case "number":
+        value = Number(keyValue.value);
+        break;
+      case "boolean":
+        value = keyValue.value.toLowerCase() === "true";
+        break;
+      case "global":
+        value = this.lua.getGlobal(keyValue.value);
+        break;
+      default:
+        this.report(keyValue.at, `${label(definition)} KeyValue "${keyValue.key}" has unsupported type "${keyValue.type ?? ""}"`);
+        return;
+    }
+    if (typeof key === "number" && Number.isNaN(key)) this.report(keyValue.at, `${label(definition)} KeyValue key "${keyValue.key}" is not a number`);
+    else if (typeof value === "number" && Number.isNaN(value)) this.report(keyValue.at, `${label(definition)} KeyValue "${keyValue.key}" value "${keyValue.value}" is not a number`);
+    else this.lua.setField(table, key, value);
+  }
+
+  private createRegion(frame: Frame, definition: RegionDefinition, layer: string, subLevel: number): LayeredRegion | null {
+    const name = definition.name === null ? null : this.substitute(definition.name, frame);
+    try {
+      switch (definition.type) {
+        case "MaskTexture":
+          return frame.CreateMaskTexture(name, layer, subLevel);
+        case "Line":
+          return frame.CreateLine(name, layer, subLevel);
+        case "FontString": {
+          const fontString = frame.CreateFontString(name, layer);
+          fontString.SetDrawLayer(layer, subLevel);
+          return fontString;
+        }
+        default:
+          return frame.CreateTexture(name, layer, subLevel);
+      }
+    } catch (error) {
+      if (!(error instanceof WidgetError)) throw error;
+      this.report(definition.at, `${label(definition)} could not be created: ${error.message}`);
+      return null;
+    }
+  }
+
+  private applyRegion(region: LayeredRegion, definition: RegionDefinition): void {
+    this.applyObject(region, definition);
+    if (definition.scripts.length > 0) this.report(definition.at, `${label(definition)} <Scripts> on a ${definition.type} are not supported`);
+    if (definition.kind === "texture") this.applyTexture(region, definition);
+    else if (region instanceof FontString) this.applyFontString(region, definition);
+  }
+
+  private applyTexture(texture: LayeredRegion, definition: TextureDefinition): void {
+    const { atlas, useAtlasSize } = definition.properties;
+    if (atlas !== undefined) this.call(texture, definition, "atlas", "SetAtlas", [atlas, useAtlasSize ?? false]);
+    if (definition.color !== null) {
+      const color = this.color(definition.color, definition);
+      if (color !== null) this.call(texture, definition, "Color", "SetColorTexture", color);
+    }
+    const coords = definition.texCoords;
+    if (coords?.kind === "rect") this.call(texture, definition, "TexCoords", "SetTexCoord", [coords.left, coords.right, coords.top, coords.bottom]);
+    if (coords?.kind === "corners") this.call(texture, definition, "TexCoords", "SetTexCoord", [...coords.values]);
+    if (definition.gradient !== null) this.report(definition.at, `${label(definition)} <Gradient> is not supported`);
+    if (definition.maskedTextures.length > 0) this.report(definition.at, `${label(definition)} <MaskedTextures> are not supported`);
+  }
+
+  private applyFontString(fontString: FontString, definition: FontStringDefinition): void {
+    if (definition.fontObject !== null) this.applyFont(fontString, definition.fontObject, definition, new Set());
+    const { font, outline, monochrome } = definition.properties;
+    if (font !== undefined || definition.fontHeight !== null || outline !== undefined || monochrome !== undefined) {
+      const current = fontString.GetFont();
+      const path = font ?? current?.[0];
+      const height = definition.fontHeight ?? current?.[1];
+      if (path === undefined || height === undefined) this.report(definition.at, `${label(definition)} needs a font file and a height`);
+      else this.call(fontString, definition, "font", "SetFont", [path, height, fontFlags(outline, monochrome)]);
+    }
+    if (definition.color !== null) {
+      const color = this.color(definition.color, definition);
+      if (color !== null) this.call(fontString, definition, "Color", "SetTextColor", color);
+    }
+    if (definition.shadow !== null) this.report(definition.at, `${label(definition)} <Shadow> is not supported`);
+    if (definition.properties.text !== undefined) this.applyText(fontString, definition, definition.properties.text);
+  }
+
+  private applyText(region: Region, definition: FrameDefinition | FontStringDefinition, text: string): void {
+    const global = this.lua.getGlobal(text);
+    this.call(region, definition, "text", "SetText", [typeof global === "string" ? global : text]);
+  }
+
+  private applyFont(fontString: FontString, name: string, owner: FontStringDefinition, seen: Set<string>): void {
+    const font = this.fonts.get(name.toLowerCase());
+    if (font === undefined) {
+      const key = `font:${name.toLowerCase()}`;
+      if (this.reported.has(key)) return;
+      this.reported.add(key);
+      this.errors.record({ message: `${owner.at.file}:${owner.at.line}: Font object "${name}" is not available`, file: owner.at.file, line: owner.at.line, call: null, stack: null });
+      return;
+    }
+    seen.add(name.toLowerCase());
+    if (font.inherits !== null && !seen.has(font.inherits.toLowerCase())) this.applyFont(fontString, font.inherits, owner, seen);
+    const { properties } = font;
+    const current = fontString.GetFont();
+    const path = properties.font ?? current?.[0];
+    const height = font.fontHeight ?? properties.height ?? current?.[1];
+    if (path !== undefined && height !== undefined) fontString.SetFont(path, height, fontFlags(properties.outline, properties.monochrome));
+    if (font.color !== null) {
+      const color = this.color(font.color, owner);
+      if (color !== null) fontString.SetTextColor(...color);
+    }
+    if (properties.justifyH !== undefined) fontString.SetJustifyH(properties.justifyH);
+    if (properties.justifyV !== undefined) fontString.SetJustifyV(properties.justifyV);
+    if (properties.spacing !== undefined) fontString.SetSpacing(properties.spacing);
+  }
+
+  private applySlotTexture(frame: Frame, definition: FrameDefinition, slot: string, texture: TextureDefinition): void {
+    let placed: Texture | null = null;
+    if (slot === "ThumbTexture" && frame instanceof Slider) {
+      frame.SetThumbTexture(texture.properties.file ?? null);
+      placed = frame.GetThumbTexture();
+    } else if (slot === "BarTexture" && frame instanceof StatusBar) {
+      frame.SetStatusBarTexture(texture.properties.file ?? null);
+      placed = frame.GetStatusBarTexture();
+    }
+    if (placed !== null) {
+      this.applyRegion(placed, texture);
+      return;
+    }
+    const target = TEXTURE_SLOTS.get(slot);
+    if (target === undefined || typeof Reflect.get(frame, target[0]) !== "function") {
+      this.report(texture.at, `${label(definition)} <${slot}> is not supported`);
+      return;
+    }
+    const [method, layer] = target;
+    const created = this.createRegion(frame, texture, texture.properties.drawLayer ?? layer, 0);
+    if (created === null) return;
+    this.applyRegion(created, texture);
+    this.applyAnchors(created, texture);
+    this.call(frame, definition, slot, method, [created], `<${slot}>`);
+  }
+
+  private slot(frame: Frame, definition: FrameDefinition, slot: string, args: unknown[]): void {
+    const method = SLOT_METHODS.get(slot);
+    if (method === undefined) this.report(definition.at, `${label(definition)} <${slot}> is not supported`);
+    else this.call(frame, definition, slot, method, args, `<${slot}>`);
+  }
+
+  private applyAnchors(region: Region, definition: FrameDefinition | RegionDefinition): void {
+    if (definition.properties.setAllPoints === true) this.call(region, definition, "setAllPoints", "SetAllPoints", []);
+    for (const anchor of definition.anchors) {
+      const relative = this.relativeOf(region, anchor);
+      if (relative === undefined) {
+        this.report(anchor.at, `${label(definition)} anchor ${anchor.point} relative to "${anchor.relativeKey ?? anchor.relativeTo ?? ""}" does not exist`);
+        continue;
+      }
+      this.call(region, definition, "Anchor", "SetPoint", [anchor.point, relative, anchor.relativePoint ?? anchor.point, anchor.x, anchor.y], "<Anchor>");
+    }
+  }
+
+  private relativeOf(region: Region, anchor: AnchorDefinition): Region | string | null | undefined {
+    if (anchor.relativeKey !== null) {
+      let current: Region | null = region;
+      for (const segment of anchor.relativeKey.split(".")) {
+        if (current === null) return undefined;
+        current = /^\$parent$/i.test(segment) ? current.GetParent() : this.widgets.regionOf(this.lua.getField(this.widgets.tableOf(current), segment));
+      }
+      return current ?? undefined;
+    }
+    if (anchor.relativeTo === null) return null;
+    if (/^\$parent$/i.test(anchor.relativeTo)) return region.GetParent();
+    return this.substitute(anchor.relativeTo, region.GetParent());
+  }
+
+  private applyScripts(frame: Frame, definition: FrameDefinition): void {
+    for (const script of definition.scripts) {
+      const handlers = script.actions.flatMap((action) => this.handler(script.handler, action, definition));
+      const [first, ...rest] = handlers;
+      if (first === undefined) continue;
+      const combined = rest.length === 0 ? first : this.lua.call(this.chain, handlers).values[0];
+      if (!isFunction(combined)) continue;
+      if (!this.widgets.setHandler(frame, script.handler, combined)) this.report(script.at, `${label(definition)} script ${script.handler} is not supported`);
+    }
+  }
+
+  private handler(script: string, action: ScriptAction, definition: FrameDefinition): LuaFunctionRef[] {
+    switch (action.kind) {
+      case "body": {
+        const compiled = this.errors.run(this.errors.phase, scriptSource(action.source, action.at, HANDLER_PARAMETERS.get(script) ?? "..."), action.at.file).values[0];
+        return isFunction(compiled) ? [compiled] : [];
+      }
+      case "method": {
+        const caller = this.lua.call(this.method, [action.name]).values[0];
+        return isFunction(caller) ? [caller] : [];
+      }
+      case "function": {
+        const global = this.lua.getGlobal(action.name);
+        if (isFunction(global)) return [global];
+        this.report(action.at, `${label(definition)} ${script} function "${action.name}" is not defined`);
+        return [];
+      }
+    }
+  }
+
+  private color(color: ColorDefinition, definition: ObjectDefinition): [number, number, number, number] | null {
+    if (color.kind === "rgba") return [color.r, color.g, color.b, color.a];
+    const table = this.lua.getGlobal(color.name);
+    if (!isTable(table)) {
+      this.report(definition.at, `${label(definition)} color "${color.name}" does not exist`);
+      return null;
+    }
+    const channel = (key: string, fallback: number): number => {
+      const value = this.lua.getField(table, key);
+      return typeof value === "number" ? value : fallback;
+    };
+    return [channel("r", 0), channel("g", 0), channel("b", 0), channel("a", 1)];
+  }
+
+  private call(region: Region, definition: ObjectDefinition, attribute: string, method: string, args: unknown[], what = `attribute ${attribute}`): void {
+    const fn: unknown = Reflect.get(region, method);
+    if (typeof fn !== "function") {
+      this.report(definition.at, `${label(definition)} ${what} is not supported`);
+      return;
+    }
+    try {
+      Reflect.apply(fn, region, args);
+    } catch (error) {
+      if (!(error instanceof WidgetError)) throw error;
+      this.report(definition.at, `${label(definition)} ${what}: ${error.message}`);
+    }
+  }
+
+  private substitute(name: string, parent: Region | null): string {
+    let named = parent;
+    while (named !== null && named.GetName() === null) named = named.GetParent();
+    return name.replace(/\$parent/gi, named?.GetName() ?? "");
+  }
+
+  private report(at: SourceLocation, message: string): void {
+    const full = `${at.file}:${at.line}: ${message}`;
+    if (this.reported.has(full)) return;
+    this.reported.add(full);
+    this.errors.record({ message: full, file: at.file, line: at.line, call: null, stack: null });
+  }
+}

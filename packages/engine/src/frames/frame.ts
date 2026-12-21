@@ -35,6 +35,7 @@ export class Frame extends Region {
   private fixedStrata = false;
   private fixedLevel = false;
   private toplevel = false;
+  private frameId = 0;
   protected clipsChildren = false;
   protected mouseEnabled = false;
   private mouseWheelEnabled = false;
@@ -170,6 +171,14 @@ export class Frame extends Region {
 
   IsFixedFrameLevel(): boolean {
     return this.fixedLevel;
+  }
+
+  SetID(id: unknown): void {
+    this.frameId = Math.trunc(checkNumber(id, `Usage: ${this.label()}:SetID(ID)`));
+  }
+
+  GetID(): number {
+    return this.frameId;
   }
 
   SetToplevel(toplevel: unknown): void {

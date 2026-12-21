@@ -71,23 +71,16 @@ describe("TOC", () => {
     expect(named(result.snapshot.nodes, "SecondFrame")).toBeDefined();
   });
 
-  it("reports each XML file once and loads the Lua files around it", async () => {
+  it("loads XML files in TOC order between the Lua files around them", async () => {
     const session = await preview({
-      "MyAddon/MyAddon.toc": "Before.lua\nFrames.xml\nAfter.lua",
+      "MyAddon/MyAddon.toc": "Before.lua\nFrames.xml\nAfter.lua\nMissing.xml",
       "MyAddon/Before.lua": "print('before')",
-      "MyAddon/Frames.xml": "<Ui/>",
+      "MyAddon/Frames.xml": "<Ui><Script>print('xml')</Script></Ui>",
       "MyAddon/After.lua": "print('after')",
     });
-    expect(session.printed).toEqual(["before", "after"]);
+    expect(session.printed).toEqual(["before", "xml", "after"]);
     expect(session.result().errors).toEqual([
-      {
-        message: "MyAddon/Frames.xml: XML loading is not implemented yet",
-        file: "MyAddon/Frames.xml",
-        line: null,
-        call: null,
-        stack: null,
-        phase: "load",
-      },
+      { message: "Couldn't open MyAddon/Missing.xml", file: null, line: null, call: null, stack: null, phase: "load" },
     ]);
   });
 

@@ -209,7 +209,7 @@ class Resolution {
   }
 
   private missing(definition: ObjectDefinition, name: string): void {
-    this.problem(definition, `Couldn't find inherited template "${name}" for ${label(definition)}`);
+    this.problem(definition, `Couldn't find inherited node "${name}" for ${label(definition)}`);
   }
 
   private mismatch(definition: ObjectDefinition, template: TemplateDefinition, expected: string): void {

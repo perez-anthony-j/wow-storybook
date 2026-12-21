@@ -14,7 +14,9 @@ import { PREVIEW_BOOTSTRAP_LUA } from "../binding/bootstrap.ts";
 import { ErrorLog } from "../binding/errors.ts";
 import { Clock } from "../binding/timers.ts";
 import { WidgetBinding, isFunction } from "../binding/widgets.ts";
+import { XmlLoader } from "../binding/xml.ts";
 import { FrameSystem, type ScreenSize, type TextMeasurer } from "../frames/index.ts";
+import { planXmlLoad, type LoadPlan } from "../xml/index.ts";
 import { AddonDirectory, parseToc, tocList, type Toc } from "./toc.ts";
 
 /**
@@ -60,7 +62,8 @@ export interface PreviewSession {
 
 type TocEntry =
   | { readonly kind: "lua"; readonly chunkName: string; readonly source: string }
-  | { readonly kind: "xml" | "missing"; readonly chunkName: string };
+  | { readonly kind: "xml"; readonly plan: LoadPlan }
+  | { readonly kind: "missing"; readonly chunkName: string };
 
 interface SourceFile {
   readonly path: string;
@@ -79,7 +82,7 @@ async function readTocEntries(files: AddonFiles, directory: AddonDirectory, toc:
   return Promise.all(
     toc.files.map(async (file): Promise<TocEntry> => {
       const chunkName = `${directory.addon}/${file}`;
-      if (file.toLowerCase().endsWith(".xml")) return { kind: "xml", chunkName };
+      if (file.toLowerCase().endsWith(".xml")) return { kind: "xml", plan: await planXmlLoad(files, chunkName) };
       const path = directory.resolve(file);
       const source = path === null ? null : await files.readText(path);
       return source === null ? { kind: "missing", chunkName } : { kind: "lua", chunkName, source };
@@ -146,6 +149,7 @@ class Session implements PreviewSession {
   private readonly toc: Toc;
   private readonly errors: ErrorLog;
   private readonly widgets: WidgetBinding;
+  private readonly xml: XmlLoader;
   private readonly clock: Clock;
   private readonly findSlashCommand: LuaFunctionRef;
   private readonly previewTable: LuaTableRef;
@@ -173,6 +177,7 @@ class Session implements PreviewSession {
     if (!isFunction(findSlashCommand) || !isFunction(callerStack)) throw new Error("preview bootstrap did not return its functions");
     this.findSlashCommand = findSlashCommand;
     this.widgets = new WidgetBinding(lua, this.frames, this.errors, () => String(lua.call(callerStack).values[0] ?? ""));
+    this.xml = new XmlLoader(lua, this.widgets, this.errors);
     this.clock = new Clock(lua, this.errors, this.widgets);
     this.clock.install();
     this.installGlobals(options.clientBuild);
@@ -197,7 +202,8 @@ class Session implements PreviewSession {
     const namespace = this.lua.createTable();
     for (const entry of entries) {
       if (entry.kind === "lua") this.errors.run("load", entry.source, entry.chunkName, [this.addon, namespace]);
-      else this.recordLoadProblem(entry.chunkName, entry.kind === "xml" ? `${entry.chunkName}: XML loading is not implemented yet` : `Couldn't open ${entry.chunkName}`);
+      else if (entry.kind === "xml") this.xml.run(entry.plan, [this.addon, namespace]);
+      else this.errors.record({ message: `Couldn't open ${entry.chunkName}`, file: entry.chunkName, line: null, call: null, stack: null }, "load");
     }
     for (const [name, value] of this.savedVariables) this.lua.setGlobal(name, value);
     this.loaded = true;
@@ -219,17 +225,13 @@ class Session implements PreviewSession {
     this.lua.setGlobal("Preview", null);
   }
 
-  private recordLoadProblem(chunkName: string, message: string): void {
-    this.errors.record({ message, file: chunkName, line: null, call: null, stack: null }, "load");
-  }
-
   private isThisAddon(name: LuaValue | undefined): boolean {
     return name === 1 || (typeof name === "string" && name.toLowerCase() === this.addon.toLowerCase());
   }
 
   private installGlobals(clientBuild: ClientBuild | undefined): void {
     const { lua, frames, widgets, toc } = this;
-    lua.setGlobal("CreateFrame", lua.createFunction("CreateFrame", (frameType, name, parent, template) => widgets.createFrame(frameType, name, parent, template)));
+    lua.setGlobal("CreateFrame", lua.createFunction("CreateFrame", (frameType, name, parent, template) => this.xml.createFrame(frameType, name, parent, template)));
     lua.setGlobal("UIParent", widgets.tableOf(frames.UIParent));
     const worldFrame = frames.CreateFrame("Frame", "WorldFrame");
     worldFrame.SetAllPoints();
