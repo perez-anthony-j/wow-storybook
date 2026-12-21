@@ -5,7 +5,7 @@ import type { AddonFiles } from "@wow-storybook/contracts";
  * flavor-suffixed TOC over the plain one; which suffixes this client honours
  * is unverified.
  */
-export const TOC_SUFFIXES = ["_Forever", "-Forever", "_Mainline", "-Mainline", ""] as const;
+export const TOC_SUFFIXES = ["_Forever", "-Forever", "_Camelot", "_Mainline", "-Mainline", ""] as const;
 
 /** The text locale of the client the preview stands in for. */
 export const TEXT_LOCALE = "enUS";

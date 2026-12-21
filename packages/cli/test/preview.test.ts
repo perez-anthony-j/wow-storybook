@@ -241,6 +241,8 @@ describe("preview command", () => {
     const lines = result.text.split("\n");
     expect(lines).toContain("Layout report: Fixture / basic");
     expect(lines).toContain("Errors (0):");
+    expect(lines).toContain("Not modelled (1):");
+    expect(lines).toContain("- <Animations> at Fixture/Frames.xml:4 x2");
     expect(lines).toContain("Overlaps (1):");
     expect(lines).toContain(OVERLAP_LINE);
     expect(lines).toContain("Frame tree (4 nodes, 0 unresolved):");

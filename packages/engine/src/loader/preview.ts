@@ -12,7 +12,7 @@ import {
   type PreviewResult,
 } from "@wow-storybook/contracts";
 import { PREVIEW_BOOTSTRAP_LUA } from "../binding/bootstrap.ts";
-import { ErrorLog } from "../binding/errors.ts";
+import { ErrorLog, NotModelledLog } from "../binding/errors.ts";
 import { Clock } from "../binding/timers.ts";
 import { WidgetBinding, isFunction } from "../binding/widgets.ts";
 import { XmlLoader } from "../binding/xml.ts";
@@ -153,6 +153,7 @@ class Session implements PreviewSession {
   private readonly story: string | null;
   private readonly toc: Toc;
   private readonly errors: ErrorLog;
+  private readonly notModelled = new NotModelledLog();
   private readonly widgets: WidgetBinding;
   private readonly xml: XmlLoader;
   private readonly clock: Clock;
@@ -182,7 +183,7 @@ class Session implements PreviewSession {
     if (!isFunction(findSlashCommand) || !isFunction(callerStack)) throw new Error("preview bootstrap did not return its functions");
     this.findSlashCommand = findSlashCommand;
     this.widgets = new WidgetBinding(lua, this.frames, this.errors, () => String(lua.call(callerStack).values[0] ?? ""));
-    this.xml = new XmlLoader(lua, this.widgets, this.errors);
+    this.xml = new XmlLoader(lua, this.widgets, this.errors, this.notModelled);
     this.clock = new Clock(lua, this.errors, this.widgets);
     this.clock.install();
     this.installGlobals(options.clientBuild);
@@ -194,7 +195,7 @@ class Session implements PreviewSession {
   }
 
   result(): PreviewResult {
-    return { addon: this.addon, story: this.story, snapshot: this.frames.snapshot(), errors: [...this.errors.records] };
+    return { addon: this.addon, story: this.story, snapshot: this.frames.snapshot(), errors: [...this.errors.records], notModelled: this.notModelled.records };
   }
 
   runFakes(fakes: readonly SourceFile[]): void {

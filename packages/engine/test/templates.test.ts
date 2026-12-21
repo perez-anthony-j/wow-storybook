@@ -249,14 +249,43 @@ describe("XML templates", () => {
       "Core.lua": "print(Lost ~= nil, Partial:GetSize())\nCreateFrame('Frame', nil, UIParent, 'MissingTemplate')",
     });
     expect(session.printed).toEqual(["true 10 12"]);
-    expect(session.result().errors.map(({ message, file, line, phase }) => ({ message, file, line, phase }))).toEqual([
-      { message: "MyAddon/Errors.xml:3: Unrecognized XML attribute: wobble on <Frame>", file: "MyAddon/Errors.xml", line: 3, phase: "load" },
+    const result = session.result();
+    expect(result.errors.map(({ message, file, line, phase }) => ({ message, file, line, phase }))).toEqual([
       { message: 'MyAddon/Errors.xml:2: Couldn\'t find inherited node "NoSuchTemplate" for <Frame name="Lost">', file: "MyAddon/Errors.xml", line: 2, phase: "load" },
-      { message: 'MyAddon/Errors.xml:3: <Frame name="Partial"> attribute useParentLevel is not supported', file: "MyAddon/Errors.xml", line: 3, phase: "load" },
       { message: "MyAddon/Errors.xml:6: load failed", file: "MyAddon/Errors.xml", line: 6, phase: "load" },
       { message: "MyAddon/Broken.xml:3:1: expected </Frame>, found </Ui>", file: "MyAddon/Broken.xml", line: 3, phase: "load" },
       { message: 'MyAddon/Core.lua:2: CreateFrame(): Couldn\'t find inherited node "MissingTemplate"', file: "MyAddon/Core.lua", line: 2, phase: "load" },
     ]);
+    expect(result.notModelled).toEqual([
+      { what: "XML attribute wobble on <Frame>", file: "MyAddon/Errors.xml", line: 3, count: 1 },
+      { what: "attribute useParentLevel", file: "MyAddon/Errors.xml", line: 3, count: 1 },
+    ]);
+  });
+
+  it("applies the templates of a CreateFrame list that exist and records the ones that do not", async () => {
+    const session = await preview("Templates.xml\nCore.lua", {
+      "Templates.xml": `<Ui><Frame name="SizedTemplate" virtual="true"><Size x="30" y="40"/></Frame></Ui>`,
+      "Core.lua": "local f = CreateFrame('Frame', 'F', UIParent, 'Missing, SizedTemplate')\nprint(f:GetSize())",
+    });
+    expect(session.printed).toEqual(["30 40"]);
+    expect(session.result().errors.map(({ message, line }) => ({ message, line }))).toEqual([
+      { message: 'MyAddon/Core.lua:1: CreateFrame(): Couldn\'t find inherited node "Missing"', line: 1 },
+    ]);
+  });
+
+  it("collapses identical not-modelled entries and counts them", async () => {
+    const session = await preview("Templates.xml\nCore.lua", {
+      "Templates.xml": `<Ui><Frame name="Animated" virtual="true"><Animations><AnimationGroup parentKey="Fade"/></Animations></Frame></Ui>`,
+      "Core.lua": "for i = 1, 3 do CreateFrame('Frame', nil, UIParent, 'Animated') end",
+    });
+    expect(session.result().errors).toEqual([]);
+    expect(session.result().notModelled).toEqual([{ what: "<Animations>", file: "MyAddon/Core.lua", line: 1, count: 3 }]);
+  });
+
+  it("records an unknown widget type in XML as not modelled", async () => {
+    const session = await preview("Widgets.xml", { "Widgets.xml": `<Ui>\n<Model name="M" parent="UIParent"/>\n</Ui>` });
+    expect(session.result().errors).toEqual([]);
+    expect(session.result().notModelled).toEqual([{ what: "frame type Model", file: "MyAddon/Widgets.xml", line: 2, count: 1 }]);
   });
 
   it("sets defaultValue inside the minValue and maxValue range", async () => {
@@ -322,12 +351,6 @@ describe("XML templates", () => {
       "Templates.xml": `<Ui><Frame name="OddTemplate" virtual="true" useParentLevel="true"/></Ui>`,
       [path]: "\nCreateFrame('Frame', nil, UIParent, 'OddTemplate')",
     });
-    expect(session.result().errors.map(({ message, file, line }) => ({ message, file, line }))).toEqual([
-      {
-        message: `MyAddon/${path}:2: <Frame> attribute useParentLevel is not supported`,
-        file: `MyAddon/${path}`,
-        line: 2,
-      },
-    ]);
+    expect(session.result().notModelled).toEqual([{ what: "attribute useParentLevel", file: `MyAddon/${path}`, line: 2, count: 1 }]);
   });
 });

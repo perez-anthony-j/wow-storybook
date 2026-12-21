@@ -1,5 +1,5 @@
 export type { ColorResult } from "./args.ts";
-export { WidgetError } from "./errors.ts";
+export { UnknownFrameTypeError, WidgetError } from "./errors.ts";
 export { Font } from "./fontobject.ts";
 export { GameTooltip } from "./tooltip.ts";
 export { Button, CheckButton } from "./button.ts";

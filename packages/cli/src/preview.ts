@@ -79,6 +79,7 @@ export async function runPreviewCommand(options: PreviewCommandOptions): Promise
       clientBuild: null,
       snapshot: result.snapshot,
       errors: result.errors,
+      notModelled: result.notModelled,
     });
     const text = formatReport(report);
     if (options.report !== undefined) await writeFile(options.report, `${text}\n`);

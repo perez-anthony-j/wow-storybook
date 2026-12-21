@@ -1,4 +1,4 @@
-import type { LuaCallResult, LuaErrorRecord, LuaFunctionRef, LuaRuntime, LuaValue } from "@wow-storybook/contracts";
+import type { LuaCallResult, LuaErrorRecord, LuaFunctionRef, LuaRuntime, LuaValue, NotModelled } from "@wow-storybook/contracts";
 
 export type Phase = LuaErrorRecord["phase"];
 type LuaError = NonNullable<LuaCallResult["error"]>;
@@ -9,6 +9,25 @@ const TRACEBACK_LINE = /^\s*(.+?):(\d+):/;
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * What a preview run met that the tool does not implement. Records with the
+ * same description and location are collapsed and counted.
+ */
+export class NotModelledLog {
+  private readonly byKey = new Map<string, NotModelled>();
+
+  get records(): NotModelled[] {
+    return [...this.byKey.values()].map((entry) => ({ ...entry }));
+  }
+
+  record(what: string, file: string | null, line: number | null): void {
+    const key = JSON.stringify([what, file, line]);
+    const existing = this.byKey.get(key);
+    if (existing === undefined) this.byKey.set(key, { what, file, line, count: 1 });
+    else existing.count += 1;
+  }
 }
 
 /**

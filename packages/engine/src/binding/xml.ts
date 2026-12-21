@@ -1,5 +1,5 @@
 import type { LuaFunctionRef, LuaRuntime, LuaTableRef, LuaValue } from "@wow-storybook/contracts";
-import { Font, FontString, Frame, Region, Slider, StatusBar, Texture, WidgetError, type FrameSystem, type LayeredRegion } from "../frames/index.ts";
+import { Font, FontString, Frame, Region, Slider, StatusBar, Texture, UnknownFrameTypeError, WidgetError, type FrameSystem, type LayeredRegion } from "../frames/index.ts";
 import {
   TemplateRegistry,
   type AnchorDefinition,
@@ -17,7 +17,7 @@ import {
   type SourceLocation,
   type TextureDefinition,
 } from "../xml/index.ts";
-import type { ErrorLog } from "./errors.ts";
+import type { ErrorLog, NotModelledLog } from "./errors.ts";
 import { isFunction, isTable, type WidgetBinding } from "./widgets.ts";
 
 const XML_HELPERS_LUA = `
@@ -259,15 +259,17 @@ function emptyFrame(type: string, at: SourceLocation, name: string | null, virtu
  * holds the templates of a preview session, and defines the font objects its
  * XML declares. It starts with an empty `GameTooltipTemplate`, since tooltips
  * add their lines as they are filled. Problems that do not
- * stop the file (unknown templates, attributes the frame model cannot apply,
- * missing mixins or functions) are recorded as load errors naming the
- * element, file and line, and the rest of the frame is still built.
+ * stop the file (unknown templates, missing mixins or functions, values the
+ * frame model rejects) are recorded as load errors naming the element, file
+ * and line, and the rest of the frame is still built. Constructs the model
+ * does not implement go to the not-modelled log instead.
  */
 export class XmlLoader {
   readonly templates = new TemplateRegistry();
   private readonly lua: LuaRuntime;
   private readonly widgets: WidgetBinding;
   private readonly errors: ErrorLog;
+  private readonly notModelled: NotModelledLog;
   private readonly system: FrameSystem;
   private readonly reported = new Set<string>();
   private readonly mixin: LuaFunctionRef;
@@ -275,10 +277,11 @@ export class XmlLoader {
   private readonly chain: LuaFunctionRef;
   private readonly method: LuaFunctionRef;
 
-  constructor(lua: LuaRuntime, widgets: WidgetBinding, errors: ErrorLog) {
+  constructor(lua: LuaRuntime, widgets: WidgetBinding, errors: ErrorLog, notModelled: NotModelledLog) {
     this.lua = lua;
     this.widgets = widgets;
     this.errors = errors;
+    this.notModelled = notModelled;
     this.system = widgets.system;
     const [mixin, append, chain, method] = lua.run(XML_HELPERS_LUA, "=xml").values;
     if (!isFunction(mixin) || !isFunction(append) || !isFunction(chain) || !isFunction(method)) throw new Error("XML helpers did not return their functions");
@@ -297,7 +300,7 @@ export class XmlLoader {
   run(plan: LoadPlan, args: LuaValue[]): void {
     for (const problem of plan.problems) this.errors.record({ message: problem.message, file: problem.file, line: problem.line, call: null, stack: null });
     for (const { element, attribute, file, line } of plan.unrecognised) {
-      this.report({ file, line }, attribute === null ? `Unrecognized XML: <${element}>` : `Unrecognized XML attribute: ${attribute} on <${element}>`);
+      this.skip({ file, line }, attribute === null ? `XML element <${element}>` : `XML attribute ${attribute} on <${element}>`);
     }
     for (const step of plan.steps) {
       switch (step.kind) {
@@ -322,12 +325,14 @@ export class XmlLoader {
 
   /**
    * `CreateFrame(frameType [, name, parent, templates])`. An unknown template
-   * raises the client's error before the frame is created.
+   * is recorded with the client's message at the calling line, and the frame
+   * is created with the templates that do exist.
    */
   createFrame(frameType: LuaValue | undefined, name: LuaValue | undefined, parent: LuaValue | undefined, templates: LuaValue | undefined): LuaTableRef {
-    const inherits = typeof templates === "string" ? templates.split(",").map((template) => template.trim()).filter((template) => template !== "") : [];
-    for (const template of inherits) {
-      if (this.templates.get(template) === null) throw new WidgetError(`CreateFrame(): Couldn't find inherited node "${template}"`);
+    const requested = typeof templates === "string" ? templates.split(",").map((template) => template.trim()).filter((template) => template !== "") : [];
+    const inherits = requested.filter((template) => this.templates.get(template) !== null);
+    for (const template of requested.filter((name) => !inherits.includes(name))) {
+      this.errors.recordAt(`CreateFrame(): Couldn't find inherited node "${template}"`, "CreateFrame", this.widgets.callerStack());
     }
     const frame = this.widgets.createFrame(frameType, name, parent);
     if (inherits.length > 0) {
@@ -373,6 +378,10 @@ export class XmlLoader {
     try {
       frame = this.system.CreateFrame(definition.type, definition.name === null ? null : this.substitute(definition.name, owner), owner);
     } catch (error) {
+      if (error instanceof UnknownFrameTypeError) {
+        this.skip(definition.at, `frame type ${definition.type}`);
+        return null;
+      }
       if (!(error instanceof WidgetError)) throw error;
       this.report(definition.at, `${label(definition)} could not be created: ${error.message}`);
       return null;
@@ -389,7 +398,7 @@ export class XmlLoader {
         const [min, max] = frame.GetMinMaxValues();
         this.call(frame, definition, "minValue", "SetMinMaxValues", [properties.minValue ?? min, properties.maxValue ?? max]);
       } else {
-        this.report(definition.at, `${label(definition)} attribute minValue is not supported`);
+        this.skip(definition.at, "attribute minValue");
       }
     }
     if (properties.defaultValue !== undefined) this.call(frame, definition, "defaultValue", "SetValue", [properties.defaultValue]);
@@ -445,7 +454,7 @@ export class XmlLoader {
       }
     }
     for (const child of definition.frames) this.build(child, frame, created, anchors);
-    if (definition.frameAttributes.length > 0) this.report(definition.at, `${label(definition)} <Attributes> are not supported`);
+    if (definition.frameAttributes.length > 0) this.skip(definition.at, "<Attributes>");
     this.applyScripts(frame, definition);
     created.push(frame);
   }
@@ -459,19 +468,19 @@ export class XmlLoader {
     for (const mixin of definition.mixins) {
       if (this.lua.call(this.mixin, [table, mixin]).values[0] !== true) this.report(definition.at, `${label(definition)} mixin "${mixin}" is not a table`);
     }
-    if (definition.secureMixins.length > 0) this.report(definition.at, `${label(definition)} secureMixin is not supported`);
+    if (definition.secureMixins.length > 0) this.skip(definition.at, "secureMixin");
     for (const keyValue of definition.keyValues) this.applyKeyValue(table, keyValue, definition);
     for (const [attribute, value] of Object.entries(definition.properties)) {
       if (SEPARATELY_APPLIED.has(attribute)) continue;
       const method = PROPERTY_METHODS.get(attribute);
-      if (method === undefined) this.report(definition.at, `${label(definition)} attribute ${attribute} is not supported`);
+      if (method === undefined) this.skip(definition.at, `attribute ${attribute}`);
       else this.call(region, definition, attribute, method, [value]);
     }
     if (hidden !== undefined) this.call(region, definition, "hidden", "SetShown", [!hidden]);
     const { size } = definition;
     if (size?.x !== null && size?.x !== undefined) this.call(region, definition, "Size", "SetWidth", [size.x]);
     if (size?.y !== null && size?.y !== undefined) this.call(region, definition, "Size", "SetHeight", [size.y]);
-    if (definition.animations.length > 0) this.report(definition.at, `${label(definition)} <Animations> are not supported`);
+    if (definition.animations.length > 0) this.skip(definition.at, "<Animations>");
   }
 
   private applyKeyValue(table: LuaTableRef, keyValue: KeyValueDefinition, definition: ObjectDefinition): void {
@@ -524,7 +533,7 @@ export class XmlLoader {
 
   private applyRegion(region: LayeredRegion, definition: RegionDefinition): void {
     this.applyObject(region, definition);
-    if (definition.scripts.length > 0) this.report(definition.at, `${label(definition)} <Scripts> on a ${definition.type} are not supported`);
+    if (definition.scripts.length > 0) this.skip(definition.at, `<Scripts> on a ${definition.type}`);
     if (definition.kind === "texture") this.applyTexture(region, definition);
     else if (region instanceof FontString) this.applyFontString(region, definition);
   }
@@ -539,8 +548,8 @@ export class XmlLoader {
     const coords = definition.texCoords;
     if (coords?.kind === "rect") this.call(texture, definition, "TexCoords", "SetTexCoord", [coords.left, coords.right, coords.top, coords.bottom]);
     if (coords?.kind === "corners") this.call(texture, definition, "TexCoords", "SetTexCoord", [...coords.values]);
-    if (definition.gradient !== null) this.report(definition.at, `${label(definition)} <Gradient> is not supported`);
-    if (definition.maskedTextures.length > 0) this.report(definition.at, `${label(definition)} <MaskedTextures> are not supported`);
+    if (definition.gradient !== null) this.skip(definition.at, "<Gradient>");
+    if (definition.maskedTextures.length > 0) this.skip(definition.at, "<MaskedTextures>");
   }
 
   private applyFontString(fontString: FontString, definition: FontStringDefinition): void {
@@ -627,7 +636,7 @@ export class XmlLoader {
     }
     const target = TEXTURE_SLOTS.get(slot);
     if (target === undefined || typeof Reflect.get(frame, target[0]) !== "function") {
-      this.report(texture.at, `${label(definition)} <${slot}> is not supported`);
+      this.skip(texture.at, `<${slot}>`);
       return;
     }
     const [method, layer] = target;
@@ -640,7 +649,7 @@ export class XmlLoader {
 
   private slot(frame: Frame, definition: FrameDefinition, slot: string, args: unknown[]): void {
     const method = SLOT_METHODS.get(slot);
-    if (method === undefined) this.report(definition.at, `${label(definition)} <${slot}> is not supported`);
+    if (method === undefined) this.skip(definition.at, `<${slot}>`);
     else this.call(frame, definition, slot, method, args, `<${slot}>`);
   }
 
@@ -717,7 +726,7 @@ export class XmlLoader {
   private call(region: Region, definition: ObjectDefinition, attribute: string, method: string, args: unknown[], what = `attribute ${attribute}`): void {
     const fn: unknown = Reflect.get(region, method);
     if (typeof fn !== "function") {
-      this.report(definition.at, `${label(definition)} ${what} is not supported`);
+      this.skip(definition.at, what);
       return;
     }
     this.attempt(definition.at, `${label(definition)} ${what}`, () => Reflect.apply(fn, region, args));
@@ -736,6 +745,10 @@ export class XmlLoader {
     let named = parent;
     while (named !== null && named.GetName() === null) named = named.GetParent();
     return name.replace(/\$parent/gi, named?.GetName() ?? "");
+  }
+
+  private skip(at: SourceLocation, what: string): void {
+    this.notModelled.record(what, at.file, at.line);
   }
 
   private report(at: SourceLocation, message: string): void {

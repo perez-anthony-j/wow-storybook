@@ -1,6 +1,6 @@
 import { DEFAULT_SCREEN, type FrameNode, type FrameSnapshot } from "@wow-storybook/contracts";
 import { optionalString } from "./args.ts";
-import { WidgetError } from "./errors.ts";
+import { UnknownFrameTypeError, WidgetError } from "./errors.ts";
 import { Button, CheckButton } from "./button.ts";
 import { EditBox } from "./editbox.ts";
 import { Font } from "./fontobject.ts";
@@ -159,7 +159,7 @@ export class FrameSystem {
   CreateFrame(frameType: unknown, name?: unknown, parent?: unknown): Frame {
     const usage = "Usage: CreateFrame(frameType [, name, parent, template, id])";
     const constructor = typeof frameType === "string" ? FRAME_CONSTRUCTORS.get(frameType.toLowerCase()) : undefined;
-    if (constructor === undefined) throw new WidgetError(`CreateFrame: Unknown frame type '${String(frameType)}'`);
+    if (constructor === undefined) throw new UnknownFrameTypeError(`CreateFrame: Unknown frame type '${String(frameType)}'`);
     const frameName = optionalString(name, usage);
     return new constructor(this, frameName, this.resolveOptionalFrame(parent, usage));
   }

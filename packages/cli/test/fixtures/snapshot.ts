@@ -49,6 +49,7 @@ export function fixtureResult(story: string | null, errors: LuaErrorRecord[]): P
     addon: "Fixture",
     story,
     errors,
+    notModelled: [{ what: "<Animations>", file: "Fixture/Frames.xml", line: 4, count: 2 }],
     snapshot: {
       screen: { width: 1365.33, height: 768 },
       nodes: [

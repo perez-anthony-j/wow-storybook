@@ -46,6 +46,22 @@ describe("TOC", () => {
     expect((await preview(withoutForever)).printed).toEqual(["mainline"]);
   });
 
+  it("prefers a _Camelot TOC over _Mainline and the plain one, and a _Forever TOC over _Camelot", async () => {
+    const files = {
+      "MyAddon/MyAddon.toc": "Plain.lua",
+      "MyAddon/MyAddon_Mainline.toc": "Mainline.lua",
+      "MyAddon/MyAddon_Camelot.toc": "Camelot.lua",
+      "MyAddon/MyAddon_Forever.toc": "Forever.lua",
+      "MyAddon/Plain.lua": "print('plain')",
+      "MyAddon/Mainline.lua": "print('mainline')",
+      "MyAddon/Camelot.lua": "print('camelot')",
+      "MyAddon/Forever.lua": "print('forever')",
+    };
+    expect((await preview(files)).printed).toEqual(["forever"]);
+    const { "MyAddon/MyAddon_Forever.toc": _forever, ...withoutForever } = files;
+    expect((await preview(withoutForever)).printed).toEqual(["camelot"]);
+  });
+
   it("throws when the addon has no TOC", async () => {
     await expect(preview({ "MyAddon/Core.lua": "" })).rejects.toThrow('No TOC file for addon "MyAddon" under MyAddon/');
   });

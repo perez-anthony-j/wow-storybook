@@ -98,13 +98,13 @@ describe("widget objects", () => {
     ]);
   });
 
-  it("raises the client's error for an unknown template at the calling line, without creating the frame", async () => {
-    const session = await run("local a = CreateFrame('Frame', 'A', UIParent, 'BackdropTemplate')", "print('unreached')");
-    expect(session.printed).toEqual([]);
+  it("records an unknown template at the calling line and still creates the frame", async () => {
+    const session = await run("local a = CreateFrame('Frame', 'A', UIParent, 'BackdropTemplate')", "print('reached', a:GetName())");
+    expect(session.printed).toEqual(["reached A"]);
     expect(session.result().errors).toMatchObject([
       { message: 'MyAddon/Core.lua:1: CreateFrame(): Couldn\'t find inherited node "BackdropTemplate"', file: "MyAddon/Core.lua", line: 1, call: "CreateFrame", phase: "load" },
     ]);
-    expect(session.result().snapshot.nodes.map((node) => node.name)).not.toContain("A");
+    expect(named(session.result().snapshot.nodes, "A")).toBeDefined();
   });
 });
 
