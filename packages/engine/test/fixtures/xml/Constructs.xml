@@ -1,0 +1,158 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Ui xmlns="http://www.blizzard.com/wow/ui/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+	<Script file="Core.lua"/>
+	<Script>
+		LanternLoaded = true
+	</Script>
+	<Include file="Sub\More.xml"/>
+
+	<Font name="LanternFont" font="Fonts\FRIZQT__.TTF" height="12" outline="NORMAL" justifyH="LEFT" virtual="true">
+		<Color r="1" g="0.82" b="0"/>
+		<Shadow x="1" y="-1">
+			<Color r="0" g="0" b="0" a="0.5"/>
+		</Shadow>
+	</Font>
+	<Font name="LanternFontLarge" inherits="LanternFont" height="16">
+		<FontHeight>
+			<AbsValue val="18"/>
+		</FontHeight>
+	</Font>
+	<FontFamily name="LanternFamily" virtual="true">
+		<Member alphabet="roman">
+			<Font font="Fonts\ARIALN.TTF" height="10"/>
+		</Member>
+		<Member alphabet="korean">
+			<Font font="Fonts\2002.TTF" height="11"/>
+		</Member>
+	</FontFamily>
+
+	<Texture name="LanternGlowTemplate" atlas="lantern-glow" useAtlasSize="true" alphaMode="ADD" virtual="true"/>
+	<FontString name="LanternLabelTemplate" inherits="LanternFont" justifyV="TOP" virtual="true"/>
+	<AnimationGroup name="LanternPulseTemplate" virtual="true">
+		<Alpha fromAlpha="0" toAlpha="1" duration="0.5"/>
+	</AnimationGroup>
+
+	<ScopedModifier forbidden="true">
+		<Frame name="LanternScopedTemplate" virtual="true"/>
+	</ScopedModifier>
+
+	<Frame name="LanternFrame" parent="UIParent" parentKey="Lantern" inherits="LanternBaseTemplate, LanternExtraTemplate" mixin="LanternMixin, LanternExtraMixin" secureMixin="LanternSecureMixin" hidden="true" enableMouse="true" frameStrata="DIALOG" frameLevel="5" setAllPoints="false" alpha="0.75" scale="1.5" id="3" toplevel="1" customFlag="yes">
+		<Size x="200" y="100"/>
+		<Anchors>
+			<Anchor point="TOPLEFT" relativeTo="UIParent" relativePoint="TOPLEFT" x="10" y="-20"/>
+			<Anchor point="BOTTOMRIGHT" relativeKey="$parent.Other">
+				<Offset>
+					<AbsDimension x="-5" y="6"/>
+				</Offset>
+			</Anchor>
+			<Anchor point="CENTER">
+				<Offset x="1" y="2"/>
+			</Anchor>
+		</Anchors>
+		<KeyValues>
+			<KeyValue key="title" value="Lantern"/>
+			<KeyValue key="count" value="3" type="number"/>
+			<KeyValue key="1" value="first" keyType="number" type="string"/>
+		</KeyValues>
+		<Attributes>
+			<Attribute name="type" value="macro"/>
+			<Attribute name="clicks" type="number" value="2"/>
+		</Attributes>
+		<Mixins>
+			<Mixin key="LanternLateMixin"/>
+		</Mixins>
+		<Layers>
+			<Layer level="BACKGROUND" textureSubLevel="-2">
+				<Texture parentKey="Bg" file="Interface\Buttons\WHITE8X8" horizTile="true">
+					<Color r="0.1" g="0.2" b="0.3" a="0.9"/>
+					<TexCoords left="0.1" right="0.9" top="0.2" bottom="0.8"/>
+					<Anchors>
+						<Anchor point="TOPLEFT" x="4" y="-4"/>
+					</Anchors>
+				</Texture>
+				<Texture parentArray="Corners" inherits="LanternGlowTemplate">
+					<Size>
+						<AbsDimension x="16" y="8"/>
+					</Size>
+					<TexCoords ULx="0" ULy="0" LLx="0" LLy="1" URx="1" URy="0" LRx="1" LRy="1"/>
+					<Gradient orientation="VERTICAL">
+						<MinColor r="0" g="0" b="0"/>
+						<MaxColor color="WHITE_FONT_COLOR"/>
+					</Gradient>
+				</Texture>
+			</Layer>
+			<Layer>
+				<FontString name="$parentTitle" parentKey="Title" inherits="LanternFont" text="Lantern &amp; Co." justifyH="CENTER" maxLines="2" wordwrap="false">
+					<Color color="NORMAL_FONT_COLOR"/>
+					<Shadow>
+						<Offset>
+							<AbsDimension x="2" y="-2"/>
+						</Offset>
+					</Shadow>
+					<FontHeight val="14"/>
+				</FontString>
+				<Line parentKey="Divider" thickness="2"/>
+				<MaskTexture parentKey="Mask" file="Interface\Masks\Circle">
+					<MaskedTextures>
+						<MaskedTexture childKey="Bg"/>
+					</MaskedTextures>
+				</MaskTexture>
+			</Layer>
+		</Layers>
+		<Frames>
+			<Button name="$parentClose" parentKey="Close" text="CLOSE" registerForClicks="AnyUp">
+				<Size x="24"/>
+				<NormalTexture atlas="close-normal"/>
+				<PushedTexture file="Interface\Buttons\Close-Down"/>
+				<HighlightTexture atlas="close-hover" alphaMode="ADD"/>
+				<ButtonText parentKey="Label" text="X"/>
+				<NormalFont style="LanternFont"/>
+				<PushedTextOffset x="1" y="-1"/>
+				<HitRectInsets left="1" right="2" top="3" bottom="4"/>
+				<Scripts>
+					<OnClick function="LanternClose_OnClick"/>
+				</Scripts>
+			</Button>
+			<CheckButton parentKey="Toggle" checked="true">
+				<CheckedTexture atlas="check"/>
+			</CheckButton>
+			<EditBox parentKey="Input" autoFocus="false" letters="20" multiLine="true">
+				<FontString inherits="LanternFont"/>
+				<TextInsets>
+					<AbsInset left="5" right="5" top="0" bottom="0"/>
+				</TextInsets>
+			</EditBox>
+			<ScrollFrame parentKey="Scroll">
+				<ScrollChild>
+					<Frame parentKey="Content">
+						<Size x="10" y="10"/>
+					</Frame>
+				</ScrollChild>
+			</ScrollFrame>
+			<Slider parentKey="Volume" orientation="HORIZONTAL" minValue="0" maxValue="100" valueStep="5">
+				<ThumbTexture atlas="slider-thumb"/>
+			</Slider>
+			<StatusBar parentKey="Progress" minValue="0" maxValue="1" defaultValue="0.5" drawLayer="BORDER">
+				<BarTexture file="Interface\TargetingFrame\UI-StatusBar"/>
+				<BarColor r="0" g="1" b="0"/>
+			</StatusBar>
+			<GameTooltip name="LanternTooltip" frameStrata="TOOLTIP"/>
+			<LanternWidget parentKey="Custom"/>
+		</Frames>
+		<Scripts>
+			<OnLoad method="OnLoad"/>
+			<OnShow inherit="prepend">
+				self.shown = (self.shown or 0) + 1
+			</OnShow>
+			<OnHide inherit="append" function="LanternFrame_OnHide"/>
+			<OnEvent><![CDATA[if event == "A" and 1 < 2 then print("<a>") end]]></OnEvent>
+		</Scripts>
+		<Animations>
+			<AnimationGroup parentKey="Pulse" inherits="LanternPulseTemplate" looping="REPEAT"/>
+		</Animations>
+		<ResizeBounds>
+			<minResize x="10" y="10"/>
+		</ResizeBounds>
+	</Frame>
+	<Button name="LanternIntrinsic" intrinsic="true"/>
+</Ui>
