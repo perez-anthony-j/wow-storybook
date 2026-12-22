@@ -91,7 +91,7 @@ describe("readUi top level", () => {
     ]);
   });
 
-  it("reads top-level region templates and keeps animation groups as elements", () => {
+  it("reads top-level region templates and animation group templates", () => {
     expect(named(result.ui.entries, "LanternGlowTemplate")).toMatchObject({
       kind: "texture",
       type: "Texture",
@@ -102,7 +102,9 @@ describe("readUi top level", () => {
     const pulse = named(result.ui.entries, "LanternPulseTemplate");
     if (pulse.kind !== "animationGroup") throw new Error(pulse.kind);
     expect(pulse.virtual).toBe(true);
-    expect(pulse.element.children.map((node) => node.kind === "element" && node.name)).toEqual(["Alpha"]);
+    expect(pulse.animations).toEqual([
+      { kind: "animation", type: "Alpha", at: { file: FILE, line: 32 }, name: null, properties: { fromAlpha: 0, toAlpha: 1, duration: 0.5 }, origin: null, keyValues: [], scripts: [] },
+    ]);
   });
 
   it("unwraps ScopedModifier and reads intrinsic frames", () => {
@@ -247,17 +249,19 @@ describe("readUi frames", () => {
   it("reads script handlers with bodies, methods, functions and inherit modes", () => {
     const lantern = frame("LanternFrame");
     expect(lantern.scripts).toEqual([
-      { handler: "OnLoad", inherit: null, actions: [{ kind: "method", name: "OnLoad", at: { file: FILE, line: 143 } }], at: { file: FILE, line: 143 } },
+      { handler: "OnLoad", inherit: null, intrinsicOrder: null, actions: [{ kind: "method", name: "OnLoad", at: { file: FILE, line: 143 } }], at: { file: FILE, line: 143 } },
       {
         handler: "OnShow",
         inherit: "prepend",
+        intrinsicOrder: null,
         actions: [{ kind: "body", source: "\n\t\t\t\tself.shown = (self.shown or 0) + 1\n\t\t\t", at: { file: FILE, line: 144 } }],
         at: { file: FILE, line: 144 },
       },
-      { handler: "OnHide", inherit: "append", actions: [{ kind: "function", name: "LanternFrame_OnHide", at: { file: FILE, line: 147 } }], at: { file: FILE, line: 147 } },
+      { handler: "OnHide", inherit: "append", intrinsicOrder: null, actions: [{ kind: "function", name: "LanternFrame_OnHide", at: { file: FILE, line: 147 } }], at: { file: FILE, line: 147 } },
       {
         handler: "OnEvent",
         inherit: null,
+        intrinsicOrder: null,
         actions: [{ kind: "body", source: 'if event == "A" and 1 < 2 then print("<a>") end', at: { file: FILE, line: 148 } }],
         at: { file: FILE, line: 148 },
       },
@@ -265,9 +269,9 @@ describe("readUi frames", () => {
     expect(child(lantern, "Close").scripts[0]?.actions).toEqual([{ kind: "function", name: "LanternClose_OnClick", at: { file: FILE, line: 113 } }]);
   });
 
-  it("keeps animation groups opaque and unknown children as elements", () => {
+  it("reads animation groups and keeps unknown children as elements", () => {
     const lantern = frame("LanternFrame");
-    expect(lantern.animations.map((group) => [group.name, group.attributes.get("parentKey")])).toEqual([["AnimationGroup", "Pulse"]]);
+    expect(lantern.animations.map((group) => [group.inherits, group.properties])).toEqual([[["LanternPulseTemplate"], { parentKey: "Pulse", looping: "REPEAT" }]]);
     expect(lantern.extraChildren.map((extra) => extra.name)).toEqual(["ResizeBounds"]);
   });
 });

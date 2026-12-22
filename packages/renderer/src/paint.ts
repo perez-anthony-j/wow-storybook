@@ -6,8 +6,8 @@ import { paintOrder, toCssBox } from "./order.ts";
 import type { CssBox } from "./order.ts";
 
 export interface PaintOptions {
-  /** Returns a URL for a texture path or atlas name, or null when none is available. */
-  resolveTexture?: (name: string) => string | null;
+  /** Returns the decoded image for a node's `texture` value, or null to paint a placeholder. */
+  resolveTexture?: (name: string) => ImageBitmap | null;
   fontFamilyFor?: (font: FontSpec) => string;
 }
 
@@ -89,42 +89,145 @@ function paintLine(element: HTMLElement, node: FrameNode, box: CssBox, screenHei
   element.append(stroke);
 }
 
-function paintTexture(element: HTMLElement, node: FrameNode, options: PaintOptions): void {
-  const name = node.texture ?? node.atlas;
+const DEFAULT_TEX_COORDS = [0, 0, 0, 1, 1, 0, 1, 1] as const;
+
+interface Size {
+  width: number;
+  height: number;
+}
+
+export interface TexturePattern {
+  /** Maps image pixels to box pixels, in `DOMMatrix` order a, b, c, d, e, f. */
+  matrix: [number, number, number, number, number, number];
+  repetition: "repeat" | "repeat-x" | "repeat-y" | "no-repeat";
+}
+
+function repetitionOf(repeatX: boolean, repeatY: boolean): TexturePattern["repetition"] {
+  if (repeatX && repeatY) return "repeat";
+  if (repeatX) return "repeat-x";
+  if (repeatY) return "repeat-y";
+  return "no-repeat";
+}
+
+/**
+ * How a texture node's image lands in its box: the corners of `texCoords`
+ * (upper-left, lower-left, upper-right) give the image point under each
+ * box corner, `horizTile` and `vertTile` repeat the image at its own pixel
+ * size along an axis, and a `REPEAT` wrap mode repeats coordinates past 0
+ * to 1. Null when the coordinates or the box do not span an area.
+ */
+export function texturePattern(node: FrameNode, box: Size, image: Size): TexturePattern | null {
+  const [ulx, uly, llx, lly, urx, ury] = node.texCoords ?? DEFAULT_TEX_COORDS;
+  const scaleX = node.horizTile === true ? box.width : image.width;
+  const scaleY = node.vertTile === true ? box.height : image.height;
+  const a = (scaleX * (urx - ulx)) / box.width;
+  const c = (scaleX * (llx - ulx)) / box.height;
+  const b = (scaleY * (ury - uly)) / box.width;
+  const d = (scaleY * (lly - uly)) / box.height;
+  const e = scaleX * ulx;
+  const f = scaleY * uly;
+  const determinant = a * d - b * c;
+  if (determinant === 0 || !Number.isFinite(determinant)) return null;
+  const repeatX = node.horizTile === true || node.horizWrap === "REPEAT";
+  const repeatY = node.vertTile === true || node.vertWrap === "REPEAT";
+  return {
+    matrix: [d / determinant, -b / determinant, -c / determinant, a / determinant, (c * f - d * e) / determinant, (b * e - a * f) / determinant],
+    repetition: repetitionOf(repeatX, repeatY),
+  };
+}
+
+export interface TextureCompositing {
+  opacity: number;
+  mixBlendMode: "plus-lighter" | "multiply" | null;
+  transform: string | null;
+  filter: string | null;
+}
+
+/** The CSS a texture node's blend mode, vertex alpha, rotation and desaturation call for. */
+export function textureCompositing(node: FrameNode): TextureCompositing {
+  return {
+    opacity: node.alpha * (node.vertexColor?.a ?? 1),
+    mixBlendMode: node.blendMode === "ADD" ? "plus-lighter" : node.blendMode === "MOD" ? "multiply" : null,
+    transform: node.rotation === undefined || node.rotation === 0 ? null : `rotate(${-node.rotation}rad)`,
+    filter: node.desaturation === undefined || node.desaturation === 0 ? null : `grayscale(${node.desaturation})`,
+  };
+}
+
+function paintPlaceholder(element: HTMLElement, name: string): void {
+  element.style.background = "rgba(128, 128, 128, 0.35)";
+  element.style.border = "1px dashed rgba(200, 200, 200, 0.6)";
+  element.style.font = "9px sans-serif";
+  element.style.color = "rgba(255, 255, 255, 0.8)";
+  element.style.overflow = "hidden";
+  element.textContent = name;
+}
+
+interface TextureCanvas {
+  canvas: HTMLCanvasElement;
+  context: CanvasRenderingContext2D;
+  scale: DOMMatrix;
+}
+
+function createTextureCanvas(box: Size): TextureCanvas {
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.ceil(box.width));
+  canvas.height = Math.max(1, Math.ceil(box.height));
+  canvas.style.display = "block";
+  canvas.style.width = "100%";
+  canvas.style.height = "100%";
+  const context = canvas.getContext("2d");
+  if (context === null) throw new Error("2d canvas context unavailable");
+  return { canvas, context, scale: new DOMMatrix([canvas.width / box.width, 0, 0, canvas.height / box.height, 0, 0]) };
+}
+
+function drawTexture({ context, scale }: TextureCanvas, image: ImageBitmap, box: Size, placement: DOMMatrix, fill: CanvasPattern | null): void {
+  if (fill === null) {
+    context.setTransform(scale.multiply(placement));
+    context.drawImage(image, 0, 0);
+    return;
+  }
+  context.setTransform(scale);
+  context.fillStyle = fill;
+  context.fillRect(0, 0, box.width, box.height);
+}
+
+function applyVertexTint({ context, scale }: TextureCanvas, box: Size, tint: Color, redraw: () => void): void {
+  context.filter = "none";
+  context.globalCompositeOperation = "multiply";
+  context.setTransform(scale);
+  context.fillStyle = css({ ...tint, a: 1 });
+  context.fillRect(0, 0, box.width, box.height);
+  context.globalCompositeOperation = "destination-in";
+  redraw();
+}
+
+function paintTexture(element: HTMLElement, node: FrameNode, box: CssBox, options: PaintOptions): void {
   if (node.colorTexture !== null) {
     element.style.background = css(multiply(node.colorTexture, node.vertexColor));
     return;
   }
-  if (name === null) return;
-  const url = options.resolveTexture?.(name) ?? null;
-  if (url === null) {
-    element.style.background = "rgba(128, 128, 128, 0.35)";
-    element.style.border = "1px dashed rgba(200, 200, 200, 0.6)";
-    element.style.font = "9px sans-serif";
-    element.style.color = "rgba(255, 255, 255, 0.8)";
-    element.style.overflow = "hidden";
-    element.textContent = name;
+  const image = node.texture === null ? null : (options.resolveTexture?.(node.texture) ?? null);
+  if (image === null) {
+    const name = node.texture ?? node.atlas;
+    if (name !== null) paintPlaceholder(element, name);
     return;
   }
-  element.style.backgroundImage = `url(${JSON.stringify(url)})`;
-  element.style.backgroundRepeat = "no-repeat";
-  if (node.vertexColor !== null) {
-    element.style.backgroundColor = css(node.vertexColor);
-    element.style.backgroundBlendMode = "multiply";
-  }
-  if (node.texCoords === null) {
-    element.style.backgroundSize = "100% 100%";
-    return;
-  }
-  const xs = [0, 2, 4, 6].map((i) => node.texCoords?.[i] ?? 0);
-  const ys = [1, 3, 5, 7].map((i) => node.texCoords?.[i] ?? 0);
-  const [left, right, top, bottom] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
-  const spanX = right - left;
-  const spanY = bottom - top;
-  element.style.backgroundSize = `${100 / spanX}% ${100 / spanY}%`;
-  const positionX = spanX >= 1 ? 0 : (left / (1 - spanX)) * 100;
-  const positionY = spanY >= 1 ? 0 : (top / (1 - spanY)) * 100;
-  element.style.backgroundPosition = `${positionX}% ${positionY}%`;
+  const pattern = texturePattern(node, box, image);
+  if (pattern === null) return;
+  const target = createTextureCanvas(box);
+  const placement = new DOMMatrix(pattern.matrix);
+  const fill = pattern.repetition === "no-repeat" ? null : target.context.createPattern(image, pattern.repetition);
+  fill?.setTransform(placement);
+  const compositing = textureCompositing(node);
+  if (compositing.filter !== null) target.context.filter = compositing.filter;
+  const draw = (): void => drawTexture(target, image, box, placement, fill);
+  draw();
+  const tint = node.vertexColor;
+  if (tint !== null && (tint.r < 1 || tint.g < 1 || tint.b < 1)) applyVertexTint(target, box, tint, draw);
+  element.style.opacity = compositing.opacity === 1 ? "" : String(compositing.opacity);
+  if (compositing.mixBlendMode !== null) element.style.mixBlendMode = compositing.mixBlendMode;
+  if (compositing.transform !== null) element.style.transform = compositing.transform;
+  element.append(target.canvas);
 }
 
 export interface TextStyle {
@@ -178,7 +281,7 @@ function createElement(node: FrameNode, box: CssBox, clip: CssBox | null, screen
   if (node.alpha !== 1) element.style.opacity = String(node.alpha);
   if (node.line !== null) paintLine(element, node, box, screenHeight);
   else if (node.text !== null) paintText(element, node, node.text, options);
-  else paintTexture(element, node, options);
+  else paintTexture(element, node, box, options);
   if (clip !== null) applyClip(element, box, clip);
   return element;
 }

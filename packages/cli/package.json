@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@wow-storybook/contracts": "workspace:*",
+    "@wow-storybook/extract": "workspace:*",
     "@wow-storybook/renderer": "workspace:*",
     "@wow-storybook/report": "workspace:*",
     "playwright": "^1.66.1",

@@ -171,6 +171,11 @@ class Parser {
       this.at += 1;
       return token.value;
     }
+    const after = this.peek(2);
+    if (token.kind === "punct" && token.value === "-" && next?.kind === "number" && (after === undefined || (after.kind === "punct" && [",", ";", "}"].includes(after.value)))) {
+      this.at += 2;
+      return -next.value;
+    }
     if (token.kind === "word" && endsHere && (token.value === "true" || token.value === "false")) {
       this.at += 1;
       return token.value === "true";

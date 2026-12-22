@@ -57,6 +57,13 @@ export class FontProperties {
     this.ownFont = { path, height: checkNumber(height, usage), flags: optionalString(flags, usage) ?? "" };
   }
 
+  /** Keeps the font file and flags and changes the height; there must be a font. */
+  setFontHeight(owner: string, method: string, height: unknown): void {
+    const font = this.font();
+    if (font === null) throw new WidgetError(`${owner}:${method}(): Font not set`);
+    this.ownFont = { ...font, height: checkNumber(height, `Usage: ${owner}:${method}(height)`) };
+  }
+
   color(): Color {
     return this.lookup((properties) => properties.ownColor) ?? WHITE;
   }

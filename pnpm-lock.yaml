@@ -23,6 +23,9 @@ importers:
       '@wow-storybook/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@wow-storybook/extract':
+        specifier: workspace:*
+        version: link:../extract
       '@wow-storybook/renderer':
         specifier: workspace:*
         version: link:../renderer
@@ -56,6 +59,9 @@ importers:
       '@jamiephan/casclib':
         specifier: 1.0.0
         version: 1.0.0
+      '@wow-storybook/contracts':
+        specifier: workspace:*
+        version: link:../contracts
 
   packages/fakes:
     devDependencies:

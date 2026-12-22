@@ -285,6 +285,17 @@ describe("Lua 5.1 runtime", () => {
     expect(seen.map((error) => error.message)).toEqual(["Test.lua:1: boom", "loud"]);
   });
 
+  it("answers the calling function's environment and the global one", () => {
+    expect(values("local env = setmetatable({ marker = 1 }, { __index = _G })\nlocal f = setfenv(function() local current = GetCurrentEnvironment() return current end, env)\nreturn f().marker, GetCurrentEnvironment() == _G, GetGlobalEnvironment() == _G")).toEqual([1, true, true]);
+  });
+
+  it("wraps a function in a secure delegate that passes arguments and returns and routes errors to the error handler", () => {
+    const seen: string[] = [];
+    lua.onUnhandledError((error) => seen.push(error.message));
+    expect(values("local add = CreateSecureDelegate(function(a, b) return a + b end)\nlocal fail = CreateSecureDelegate(function() error('delegate broke', 0) end)\nreturn add(2, 3), select('#', fail())")).toEqual([5, 0]);
+    expect(seen).toEqual(["delegate broke"]);
+  });
+
   it("runs each entry of secureexecuterange through the error handler and continues", () => {
     const seen: string[] = [];
     lua.onUnhandledError((error) => seen.push(error.message));

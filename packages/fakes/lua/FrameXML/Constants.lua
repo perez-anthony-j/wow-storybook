@@ -1,0 +1,79 @@
+--- The constants the client's FrameXML defines: the project identifiers of
+--- the WoW Forever client, the default font paths, the raid size, bag and
+--- inventory slot numbers, class names and class icon coordinates.
+
+WOW_PROJECT_MAINLINE = 1
+WOW_PROJECT_CLASSIC = 2
+WOW_PROJECT_CAMELOT = 18
+WOW_PROJECT_ID = WOW_PROJECT_CAMELOT
+
+STANDARD_TEXT_FONT = "Fonts\\FRIZQT__.TTF"
+UNIT_NAME_FONT = "Fonts\\FRIZQT__.TTF"
+DAMAGE_TEXT_FONT = "Fonts\\FRIZQT__.TTF"
+
+MAX_RAID_MEMBERS = 40
+
+INVSLOT_AMMO = 0
+INVSLOT_HEAD = 1
+INVSLOT_NECK = 2
+INVSLOT_SHOULDER = 3
+INVSLOT_BODY = 4
+INVSLOT_CHEST = 5
+INVSLOT_WAIST = 6
+INVSLOT_LEGS = 7
+INVSLOT_FEET = 8
+INVSLOT_WRIST = 9
+INVSLOT_HAND = 10
+INVSLOT_FINGER1 = 11
+INVSLOT_FINGER2 = 12
+INVSLOT_TRINKET1 = 13
+INVSLOT_TRINKET2 = 14
+INVSLOT_BACK = 15
+INVSLOT_MAINHAND = 16
+INVSLOT_OFFHAND = 17
+INVSLOT_RANGED = 18
+INVSLOT_TABARD = 19
+INVSLOT_FIRST_EQUIPPED = INVSLOT_HEAD
+INVSLOT_LAST_EQUIPPED = INVSLOT_TABARD
+
+BACKPACK_CONTAINER = 0
+NUM_BAG_SLOTS = Constants.InventoryConstants.NumBagSlots
+NUM_TOTAL_EQUIPPED_BAG_SLOTS = NUM_BAG_SLOTS + Constants.InventoryConstants.NumReagentBagSlots
+
+LOCALIZED_CLASS_NAMES_MALE = {
+  WARRIOR = "Warrior",
+  PALADIN = "Paladin",
+  HUNTER = "Hunter",
+  ROGUE = "Rogue",
+  PRIEST = "Priest",
+  DEATHKNIGHT = "Death Knight",
+  SHAMAN = "Shaman",
+  MAGE = "Mage",
+  WARLOCK = "Warlock",
+  MONK = "Monk",
+  DRUID = "Druid",
+  DEMONHUNTER = "Demon Hunter",
+  EVOKER = "Evoker",
+}
+
+LOCALIZED_CLASS_NAMES_FEMALE = {}
+
+for class, name in pairs(LOCALIZED_CLASS_NAMES_MALE) do
+  LOCALIZED_CLASS_NAMES_FEMALE[class] = name
+end
+
+CLASS_ICON_TCOORDS = {
+  WARRIOR = { 0, 0.25, 0, 0.25 },
+  MAGE = { 0.25, 0.49609375, 0, 0.25 },
+  ROGUE = { 0.49609375, 0.7421875, 0, 0.25 },
+  DRUID = { 0.7421875, 0.98828125, 0, 0.25 },
+  HUNTER = { 0, 0.25, 0.25, 0.5 },
+  SHAMAN = { 0.25, 0.49609375, 0.25, 0.5 },
+  PRIEST = { 0.49609375, 0.7421875, 0.25, 0.5 },
+  WARLOCK = { 0.7421875, 0.98828125, 0.25, 0.5 },
+  PALADIN = { 0, 0.25, 0.5, 0.75 },
+  DEATHKNIGHT = { 0.25, 0.49609375, 0.5, 0.75 },
+  MONK = { 0.49609375, 0.7421875, 0.5, 0.75 },
+  DEMONHUNTER = { 0.7421875, 0.98828125, 0.5, 0.75 },
+  EVOKER = { 0, 0.25, 0.75, 1 },
+}

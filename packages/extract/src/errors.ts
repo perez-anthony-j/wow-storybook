@@ -20,6 +20,20 @@ export class ProductNotFoundError extends Error {
   }
 }
 
+export class InstallMismatchError extends Error {
+  readonly product: string;
+  readonly expected: string;
+  readonly found: string;
+
+  constructor(product: string, expected: string, found: string) {
+    super(`The install holds ${product} build ${found}, but the client data is for build ${expected}. Run the extract command again.`);
+    this.name = "InstallMismatchError";
+    this.product = product;
+    this.expected = expected;
+    this.found = found;
+  }
+}
+
 export class ArchiveReaderError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
@@ -47,9 +61,19 @@ export class TextureUnavailableError extends Error {
   }
 }
 
-export class BlpFormatError extends Error {
-  constructor(reason: string) {
-    super(`Cannot decode BLP texture: ${reason}`);
-    this.name = "BlpFormatError";
+export class Db2FormatError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "Db2FormatError";
+  }
+}
+
+export class ClientTableUnavailableError extends Error {
+  readonly fileDataId: number;
+
+  constructor(name: string, fileDataId: number) {
+    super(`${name} (file ${fileDataId}) is not readable from the game archives`);
+    this.name = "ClientTableUnavailableError";
+    this.fileDataId = fileDataId;
   }
 }

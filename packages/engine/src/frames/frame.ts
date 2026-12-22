@@ -8,6 +8,7 @@ import {
   Region,
   SCRIPT_REGION_TYPES,
   Texture,
+  TextureBase,
   checkDrawLayer,
   objectTypes,
   type LayeredRegion,
@@ -38,6 +39,14 @@ export class Frame extends Region {
   private frameId = 0;
   protected clipsChildren = false;
   protected mouseEnabled = false;
+  protected mouseMotionEnabled = false;
+  private usingParentLevel = false;
+  private dontSavePosition = false;
+  private flattensRenderLayers = false;
+  private hyperlinksEnabled = false;
+  private gamePadButtonEnabled = false;
+  private gamePadStickEnabled = false;
+  private clampInsets: readonly [left: number, right: number, top: number, bottom: number] = [0, 0, 0, 0];
   private mouseWheelEnabled = false;
   private keyboardEnabled = false;
   private movable = false;
@@ -79,7 +88,7 @@ export class Frame extends Region {
     this.parentFrame = next;
     if (next !== null) {
       if (!this.fixedStrata) this.applyStrata(next.strata);
-      if (!this.fixedLevel) this.applyLevel(next.level + 1);
+      if (!this.fixedLevel) this.applyLevel(next.level + this.levelStep());
     }
     this.system.invalidate();
   }
@@ -145,9 +154,13 @@ export class Frame extends Region {
     for (const child of this.children) if (!child.fixedStrata) child.applyStrata(strata);
   }
 
+  private levelStep(): number {
+    return this.usingParentLevel ? 0 : 1;
+  }
+
   private applyLevel(level: number): void {
     this.level = Math.min(MAX_FRAME_LEVEL, Math.max(0, level));
-    for (const child of this.children) if (!child.fixedLevel) child.applyLevel(this.level + 1);
+    for (const child of this.children) if (!child.fixedLevel) child.applyLevel(this.level + child.levelStep());
   }
 
   SetFrameStrata(strata: unknown): void {
@@ -164,6 +177,16 @@ export class Frame extends Region {
 
   GetFrameLevel(): number {
     return this.level;
+  }
+
+  /** With `true` the frame takes its parent's level instead of the level above it. */
+  SetUsingParentLevel(using: unknown): void {
+    this.usingParentLevel = luaTruthy(using);
+    if (this.parentFrame !== null && !this.fixedLevel) this.applyLevel(this.parentFrame.level + this.levelStep());
+  }
+
+  IsUsingParentLevel(): boolean {
+    return this.usingParentLevel;
   }
 
   /** A fixed strata is not changed by the parent's strata or by `SetParent`. */
@@ -220,12 +243,76 @@ export class Frame extends Region {
     if (bottom <= this.level) this.applyLevel(bottom - 1);
   }
 
+  /** Whether this is the mouse-enabled frame the pointer is over. */
+  IsMouseMotionFocus(): boolean {
+    return this.system.input.hoveredFrame === this;
+  }
+
+  /** Turns mouse clicks and mouse motion on or off together. */
   EnableMouse(enable: unknown): void {
+    this.mouseEnabled = luaTruthy(enable);
+    this.mouseMotionEnabled = this.mouseEnabled;
+  }
+
+  /** True while either clicks or motion are enabled. */
+  IsMouseEnabled(): boolean {
+    return this.mouseEnabled || this.mouseMotionEnabled;
+  }
+
+  SetMouseClickEnabled(enable: unknown): void {
     this.mouseEnabled = luaTruthy(enable);
   }
 
-  IsMouseEnabled(): boolean {
+  IsMouseClickEnabled(): boolean {
     return this.mouseEnabled;
+  }
+
+  SetMouseMotionEnabled(enable: unknown): void {
+    this.mouseMotionEnabled = luaTruthy(enable);
+  }
+
+  IsMouseMotionEnabled(): boolean {
+    return this.mouseMotionEnabled;
+  }
+
+  EnableGamePadButton(enable: unknown): void {
+    this.gamePadButtonEnabled = luaTruthy(enable);
+  }
+
+  IsGamePadButtonEnabled(): boolean {
+    return this.gamePadButtonEnabled;
+  }
+
+  EnableGamePadStick(enable: unknown): void {
+    this.gamePadStickEnabled = luaTruthy(enable);
+  }
+
+  IsGamePadStickEnabled(): boolean {
+    return this.gamePadStickEnabled;
+  }
+
+  SetDontSavePosition(dontSave: unknown): void {
+    this.dontSavePosition = luaTruthy(dontSave);
+  }
+
+  GetDontSavePosition(): boolean {
+    return this.dontSavePosition;
+  }
+
+  SetFlattensRenderLayers(flatten: unknown): void {
+    this.flattensRenderLayers = luaTruthy(flatten);
+  }
+
+  GetFlattensRenderLayers(): boolean {
+    return this.flattensRenderLayers;
+  }
+
+  SetHyperlinksEnabled(enabled: unknown): void {
+    this.hyperlinksEnabled = luaTruthy(enabled);
+  }
+
+  GetHyperlinksEnabled(): boolean {
+    return this.hyperlinksEnabled;
   }
 
   EnableMouseWheel(enable: unknown): void {
@@ -291,6 +378,15 @@ export class Frame extends Region {
     return this.movable;
   }
 
+  SetClampRectInsets(left: unknown, right: unknown, top: unknown, bottom: unknown): void {
+    const usage = `Usage: ${this.label()}:SetClampRectInsets(left, right, top, bottom)`;
+    this.clampInsets = [checkNumber(left, usage), checkNumber(right, usage), checkNumber(top, usage), checkNumber(bottom, usage)];
+  }
+
+  GetClampRectInsets(): [left: number, right: number, top: number, bottom: number] {
+    return [...this.clampInsets];
+  }
+
   SetClampedToScreen(clamped: unknown): void {
     this.clampedToScreen = luaTruthy(clamped);
   }
@@ -349,6 +445,18 @@ export class Frame extends Region {
     if (!Object.is(previous, value ?? undefined)) this.system.scripts.runScript(this, "OnAttributeChanged", [name, value ?? null]);
   }
 
+  /** Sets an attribute without running `OnAttributeChanged`. */
+  SetAttributeNoHandler(name: unknown, value?: unknown): void {
+    if (typeof name !== "string") throw new WidgetError(`Usage: ${this.label()}:SetAttributeNoHandler("name", value)`);
+    if (value === undefined || value === null) this.attributes.delete(name);
+    else this.attributes.set(name, value);
+  }
+
+  ClearAttribute(name: unknown): void {
+    if (typeof name !== "string") throw new WidgetError(`Usage: ${this.label()}:ClearAttribute("name")`);
+    this.SetAttribute(name, null);
+  }
+
   GetAttribute(name: unknown): unknown {
     if (typeof name !== "string") throw new WidgetError(`Usage: ${this.label()}:GetAttribute("name")`);
     return this.attributes.get(name) ?? null;
@@ -379,6 +487,16 @@ export class Frame extends Region {
     const scale = this.GetEffectiveScale();
     this.ClearAllPoints();
     this.SetPoint("BOTTOMLEFT", this.system.UIParent, "BOTTOMLEFT", left / scale, bottom / scale);
+  }
+
+  /** Sets the desaturation of every texture of this frame and its descendants; with `excludeRoot` this frame's own are left alone. */
+  DesaturateHierarchy(desaturation: unknown, excludeRoot?: unknown): void {
+    const value = checkNumber(desaturation, `Usage: ${this.label()}:DesaturateHierarchy(desaturation [, excludeRoot])`);
+    const frames: Frame[] = luaTruthy(excludeRoot) ? [...this.children] : [this];
+    for (const frame of frames) {
+      frames.push(...frame.children);
+      for (const region of frame.regions) if (region instanceof TextureBase) region.SetDesaturation(value);
+    }
   }
 
   SetClipsChildren(clips: unknown): void {
@@ -417,7 +535,7 @@ export class Frame extends Region {
       strata: this.strata,
       level: this.level,
       clipsChildren: this.clipsChildren,
-      mouseEnabled: this.mouseEnabled,
+      mouseEnabled: this.IsMouseEnabled(),
     };
   }
 }

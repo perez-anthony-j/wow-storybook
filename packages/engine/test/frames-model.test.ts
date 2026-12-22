@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_SCREEN } from "@wow-storybook/contracts";
+import { DEFAULT_SCREEN, type Atlas } from "@wow-storybook/contracts";
 import { FrameSystem, ScrollFrame, WidgetError, fakeTextMeasurer, type TextureInfo } from "../src/frames/index.ts";
 
 let system: FrameSystem;
@@ -202,9 +202,26 @@ describe("textures", () => {
     expect(texture.snapshotNode().texCoords).toEqual([0, 1, 1, 0, 0, 0, 1, 1]);
   });
 
+  const SHEET: Atlas = {
+    file: 4614134,
+    sheetWidth: 64,
+    sheetHeight: 32,
+    left: 16,
+    right: 40,
+    top: 8,
+    bottom: 20,
+    width: 24,
+    height: 12,
+    rawWidth: 24,
+    rawHeight: 12,
+    tilesHorizontally: false,
+    tilesVertically: false,
+  };
+
   it("sizes a texture to its atlas with useAtlasSize when the size is known", () => {
     const textures: TextureInfo = {
-      textureInfo: (kind, name) => (kind === "atlas" && name === "x" ? { width: 24, height: 12 } : null),
+      textureInfo: () => null,
+      atlas: (name) => (name === "x" ? SHEET : null),
     };
     system = new FrameSystem(fakeTextMeasurer, DEFAULT_SCREEN, textures);
     const texture = system.UIParent.CreateTexture();
@@ -221,9 +238,47 @@ describe("textures", () => {
     expect(unknown.GetSize()).toEqual([5, 6]);
   });
 
+  it("draws a known atlas from its sheet's file with the atlas rectangle as tex coords, and an unknown one as a name only", () => {
+    system = new FrameSystem(fakeTextMeasurer, DEFAULT_SCREEN, { textureInfo: () => null, atlas: (name) => (name === "Checkbox-Minimal" ? SHEET : null) });
+    const texture = system.UIParent.CreateTexture();
+    texture.SetAtlas("Checkbox-Minimal");
+    expect(texture.GetAtlas()).toBe("Checkbox-Minimal");
+    expect(texture.GetTexture()).toBe(4614134);
+    expect(texture.GetTexCoord()).toEqual([0.25, 0.25, 0.25, 0.625, 0.625, 0.25, 0.625, 0.625]);
+    expect(texture.snapshotNode()).toMatchObject({ texture: "4614134", atlas: "Checkbox-Minimal", texCoords: [0.25, 0.25, 0.25, 0.625, 0.625, 0.25, 0.625, 0.625] });
+    texture.SetTexture("Interface\\Buttons\\WHITE8X8");
+    expect(texture.snapshotNode()).toMatchObject({ texture: "Interface\\Buttons\\WHITE8X8", atlas: null, texCoords: [0.25, 0.25, 0.25, 0.625, 0.625, 0.25, 0.625, 0.625] });
+    const unknown = system.UIParent.CreateTexture();
+    unknown.SetAtlas("missing");
+    expect(unknown.snapshotNode()).toMatchObject({ texture: null, atlas: "missing" });
+  });
+
+  it("snapshots the tiling, wrap, blend, desaturation and rotation of a texture only where they differ from the client default", () => {
+    const texture = system.UIParent.CreateTexture();
+    texture.SetTexture("Interface\\Buttons\\WHITE8X8");
+    const node = texture.snapshotNode();
+    for (const field of ["horizTile", "vertTile", "horizWrap", "vertWrap", "blendMode", "desaturation", "rotation"]) expect(node).not.toHaveProperty(field);
+    texture.SetTexture("Interface\\Buttons\\WHITE8X8", "REPEAT", "MIRROR");
+    texture.SetHorizTile(true);
+    texture.SetVertTile(true);
+    texture.SetBlendMode("ADD");
+    texture.SetDesaturation(0.5);
+    texture.SetRotation(1.5);
+    expect(texture.snapshotNode()).toMatchObject({
+      horizTile: true,
+      vertTile: true,
+      horizWrap: "REPEAT",
+      vertWrap: "MIRROR",
+      blendMode: "ADD",
+      desaturation: 0.5,
+      rotation: 1.5,
+    });
+  });
+
   it("gives an unsized file texture the file's native size on each unanchored axis", () => {
     const textures: TextureInfo = {
       textureInfo: (kind, name) => (kind === "file" && name === "Interface\\Icons\\Bolt" ? { width: 64, height: 32 } : null),
+      atlas: () => null,
     };
     system = new FrameSystem(fakeTextMeasurer, DEFAULT_SCREEN, textures);
     const texture = system.UIParent.CreateTexture();

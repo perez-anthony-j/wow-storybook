@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { extractClientData, extractTexture, readManifest } from "../src/index.ts";
+import { InstallTextures, extractClientData, readManifest } from "../src/index.ts";
 
 const installDir = process.env["WOW_INSTALL_DIR"];
 const product = process.env["WOW_PRODUCT"] ?? "wowf";
@@ -20,8 +20,11 @@ describe.skipIf(installDir === undefined)(
       expect(manifest.counts.apiFunctions + manifest.counts.apiNamespaceMembers).toBeGreaterThan(0);
       const api = JSON.parse(await readFile(join(dir, "api-names.json"), "utf8"));
       expect(Object.keys(api.namespaces).some((name) => name.startsWith("C_"))).toBe(true);
-      const texture = await extractTexture(dir, "Interface\\Icons\\INV_Misc_QuestionMark");
-      expect((await readFile(texture.file)).subarray(1, 4).toString()).toBe("PNG");
+      const index: Record<string, number> = JSON.parse(await readFile(join(dir, "texture-index.json"), "utf8"));
+      const textures = new InstallTextures(installDir ?? "", dir);
+      const png = await textures.png(index["interface/icons/inv_misc_questionmark.blp"] ?? 0);
+      await textures.close();
+      expect(png.subarray(1, 4).toString()).toBe("PNG");
       if (process.env["WOW_EXTRACT_OUT"] === undefined) {
         await rm(outDir, { recursive: true, force: true });
       }

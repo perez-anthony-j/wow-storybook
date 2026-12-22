@@ -1,8 +1,25 @@
 import type { LuaFunctionRef, LuaRuntime, LuaTableRef, LuaValue } from "@wow-storybook/contracts";
-import { Font, FontString, Frame, Region, Slider, StatusBar, Texture, UnknownFrameTypeError, WidgetError, type FrameSystem, type LayeredRegion } from "../frames/index.ts";
+import {
+  Font,
+  FontString,
+  Frame,
+  Region,
+  Slider,
+  StatusBar,
+  Texture,
+  TextureBase,
+  UnknownFrameTypeError,
+  WidgetError,
+  type AnimationGroup,
+  type FrameSystem,
+  type LayeredRegion,
+} from "../frames/index.ts";
 import {
   TemplateRegistry,
   type AnchorDefinition,
+  type AnimationDefinition,
+  type AnimationGroupDefinition,
+  type AnimationValues,
   type ColorDefinition,
   type FontDefinition,
   type FontFamilyDefinition,
@@ -13,12 +30,13 @@ import {
   type ObjectDefinition,
   type RegionDefinition,
   type ScriptAction,
+  type ScriptDefinition,
   type ShadowDefinition,
   type SourceLocation,
   type TextureDefinition,
 } from "../xml/index.ts";
-import type { ErrorLog, NotModelledLog } from "./errors.ts";
-import { isFunction, isTable, type WidgetBinding } from "./widgets.ts";
+import { isClientFile, type ErrorLog, type NotModelledLog } from "./errors.ts";
+import { isFunction, isTable, type ScriptObject, type WidgetBinding } from "./widgets.ts";
 
 const XML_HELPERS_LUA = `
 local G, pairs, type, select = _G, pairs, type, select
@@ -52,9 +70,13 @@ local function chain(...)
   end
 end
 
-local function method(name)
+local function method(name, at)
   return function(self, ...)
-    return self[name](self, ...)
+    local handler = self[name]
+    if handler == nil then
+      error(at .. ": attempt to call method '" .. name .. "' (a nil value)", 0)
+    end
+    return handler(self, ...)
   end
 end
 
@@ -103,6 +125,9 @@ const HANDLER_PARAMETERS: ReadonlyMap<string, string> = new Map([
   ["OnHyperlinkClick", "link, text, button, region, left, bottom, width, height"],
   ["OnHyperlinkEnter", "link, text, region, left, bottom, width, height"],
   ["OnHyperlinkLeave", ""],
+  ["OnGamePadButtonDown", "button"],
+  ["OnGamePadButtonUp", "button"],
+  ["OnGamePadStick", "stick, x, y, len"],
 ]);
 
 const PROPERTY_METHODS: ReadonlyMap<string, string> = new Map([
@@ -146,12 +171,9 @@ const PROPERTY_METHODS: ReadonlyMap<string, string> = new Map([
   ["drawEdge", "SetDrawEdge"],
   ["drawBling", "SetDrawBling"],
   ["hideCountdownNumbers", "SetHideCountdownNumbers"],
-  ["file", "SetTexture"],
   ["alphaMode", "SetBlendMode"],
   ["horizTile", "SetHorizTile"],
   ["vertTile", "SetVertTile"],
-  ["hWrapMode", "SetHorizWrapMode"],
-  ["vWrapMode", "SetVertWrapMode"],
   ["desaturated", "SetDesaturated"],
   ["snapToPixelGrid", "SetSnapToPixelGrid"],
   ["texelSnappingBias", "SetTexelSnappingBias"],
@@ -175,6 +197,9 @@ const SEPARATELY_APPLIED = new Set([
   "text",
   "atlas",
   "useAtlasSize",
+  "file",
+  "hWrapMode",
+  "vWrapMode",
   "minValue",
   "maxValue",
   "defaultValue",
@@ -205,6 +230,27 @@ const SLOT_METHODS: ReadonlyMap<string, string> = new Map([
   ["PushedTextOffset", "SetPushedTextOffset"],
   ["ScrollChild", "SetScrollChild"],
 ]);
+
+const ANIMATION_METHODS: ReadonlyArray<readonly [method: string, attributes: ReadonlyArray<keyof AnimationValues>, fallback: number]> = [
+  ["SetDuration", ["duration"], 0],
+  ["SetOrder", ["order"], 0],
+  ["SetStartDelay", ["startDelay"], 0],
+  ["SetEndDelay", ["endDelay"], 0],
+  ["SetFromAlpha", ["fromAlpha"], 0],
+  ["SetToAlpha", ["toAlpha"], 0],
+  ["SetOffset", ["offsetX", "offsetY"], 0],
+  ["SetOffset", ["offsetU", "offsetV"], 0],
+  ["SetScale", ["scaleX", "scaleY"], 1],
+  ["SetScaleFrom", ["fromScaleX", "fromScaleY"], 1],
+  ["SetScaleTo", ["toScaleX", "toScaleY"], 1],
+  ["SetDegrees", ["degrees"], 0],
+  ["SetRadians", ["radians"], 0],
+  ["SetFlipBookRows", ["flipBookRows"], 0],
+  ["SetFlipBookColumns", ["flipBookColumns"], 0],
+  ["SetFlipBookFrames", ["flipBookFrames"], 0],
+  ["SetFlipBookFrameWidth", ["flipBookFrameWidth"], 0],
+  ["SetFlipBookFrameHeight", ["flipBookFrameHeight"], 0],
+];
 
 const OUTLINES: ReadonlyMap<string, string> = new Map([
   ["NONE", ""],
@@ -326,7 +372,11 @@ export class XmlLoader {
   /**
    * `CreateFrame(frameType [, name, parent, templates])`. An unknown template
    * is recorded with the client's message at the calling line, and the frame
-   * is created with the templates that do exist.
+   * is created with the templates that do exist. A `frameType` naming an
+   * intrinsic builds its base widget type with the intrinsic applied first.
+   * When every template and the intrinsic are defined in client files,
+   * whatever goes wrong while they are applied and while `OnLoad` and
+   * `OnShow` run is filed as the client's, still at the calling line.
    */
   createFrame(frameType: LuaValue | undefined, name: LuaValue | undefined, parent: LuaValue | undefined, templates: LuaValue | undefined): LuaTableRef {
     const requested = typeof templates === "string" ? templates.split(",").map((template) => template.trim()).filter((template) => template !== "") : [];
@@ -334,15 +384,22 @@ export class XmlLoader {
     for (const template of requested.filter((name) => !inherits.includes(name))) {
       this.errors.recordAt(`CreateFrame(): Couldn't find inherited node "${template}"`, "CreateFrame", this.widgets.callerStack());
     }
-    const frame = this.widgets.createFrame(frameType, name, parent);
-    if (inherits.length > 0) {
+    const intrinsic = typeof frameType === "string" ? this.templates.intrinsicBase(frameType) : null;
+    const frame = this.widgets.createFrame(intrinsic ?? frameType, name, parent);
+    if (inherits.length > 0 || intrinsic !== null) {
       const at = this.errors.locate(this.widgets.callerStack()) ?? { file: "CreateFrame", line: 0 };
-      const resolved = this.resolve(emptyFrame(frame.GetObjectType(), at, null, false, inherits));
-      const created: Frame[] = [];
-      const anchors: Array<() => void> = [];
-      this.applyFrame(frame, resolved, created, anchors);
-      for (const apply of anchors) apply();
-      this.loaded(created);
+      const type = typeof frameType === "string" && intrinsic !== null ? frameType : frame.GetObjectType();
+      const build = () => {
+        const resolved = this.resolve(emptyFrame(type, at, null, false, inherits));
+        const created: Frame[] = [];
+        const anchors: Array<() => void> = [];
+        this.applyFrame(frame, resolved, created, anchors);
+        for (const apply of anchors) apply();
+        this.loaded(created);
+      };
+      const used = intrinsic === null ? inherits : [type, ...inherits];
+      if (requested.length === inherits.length && used.every((template) => isClientFile(this.templates.get(template)?.at.file ?? ""))) this.errors.duringClient(build);
+      else build();
     }
     return this.widgets.tableOf(frame);
   }
@@ -407,7 +464,10 @@ export class XmlLoader {
       const method = attribute === "registerForClicks" ? "RegisterForClicks" : "RegisterForDrag";
       if (value !== undefined) this.call(frame, definition, attribute, method, value.split(",").map((part) => part.trim()));
     }
-    anchors.push(() => this.applyAnchors(frame, definition));
+    anchors.push(() => {
+      this.applyAnchors(frame, definition);
+      this.applyAnimations(frame, definition);
+    });
     for (const [slot, child] of definition.widgetChildren) {
       switch (child.kind) {
         case "texture":
@@ -418,6 +478,7 @@ export class XmlLoader {
           if (fontString === null) break;
           this.applyRegion(fontString, child.definition);
           this.applyAnchors(fontString, child.definition);
+          this.applyAnimations(fontString, child.definition);
           this.slot(frame, definition, slot, [fontString]);
           break;
         }
@@ -450,12 +511,19 @@ export class XmlLoader {
         const region = this.createRegion(frame, regionDefinition, layer.level, layer.subLevel);
         if (region === null) continue;
         this.applyRegion(region, regionDefinition);
-        anchors.push(() => this.applyAnchors(region, regionDefinition));
+        anchors.push(() => {
+          this.applyAnchors(region, regionDefinition);
+          this.applyAnimations(region, regionDefinition);
+          if (regionDefinition.kind === "texture") this.applyMasks(region, regionDefinition);
+        });
       }
     }
     for (const child of definition.frames) this.build(child, frame, created, anchors);
-    if (definition.frameAttributes.length > 0) this.skip(definition.at, "<Attributes>");
-    this.applyScripts(frame, definition);
+    for (const attribute of definition.frameAttributes) {
+      const value = this.typedValue(attribute.type, attribute.value, attribute.at, `${label(definition)} Attribute "${attribute.name}"`);
+      if (value !== undefined) this.call(frame, definition, "Attribute", "SetAttribute", [attribute.name, value], "<Attribute>");
+    }
+    this.applyScripts(frame, definition.scripts, label(definition));
     created.push(frame);
   }
 
@@ -469,7 +537,7 @@ export class XmlLoader {
       if (this.lua.call(this.mixin, [table, mixin]).values[0] !== true) this.report(definition.at, `${label(definition)} mixin "${mixin}" is not a table`);
     }
     if (definition.secureMixins.length > 0) this.skip(definition.at, "secureMixin");
-    for (const keyValue of definition.keyValues) this.applyKeyValue(table, keyValue, definition);
+    for (const keyValue of definition.keyValues) this.applyKeyValue(table, keyValue, label(definition));
     for (const [attribute, value] of Object.entries(definition.properties)) {
       if (SEPARATELY_APPLIED.has(attribute)) continue;
       const method = PROPERTY_METHODS.get(attribute);
@@ -480,32 +548,98 @@ export class XmlLoader {
     const { size } = definition;
     if (size?.x !== null && size?.x !== undefined) this.call(region, definition, "Size", "SetWidth", [size.x]);
     if (size?.y !== null && size?.y !== undefined) this.call(region, definition, "Size", "SetHeight", [size.y]);
-    if (definition.animations.length > 0) this.skip(definition.at, "<Animations>");
   }
 
-  private applyKeyValue(table: LuaTableRef, keyValue: KeyValueDefinition, definition: ObjectDefinition): void {
+  private applyKeyValue(table: LuaTableRef, keyValue: KeyValueDefinition, owner: string): void {
     const key = keyValue.keyType === "number" ? Number(keyValue.key) : keyValue.key;
-    let value: LuaValue;
-    switch (keyValue.type ?? "string") {
-      case "string":
-        value = keyValue.value;
-        break;
-      case "number":
-        value = Number(keyValue.value);
-        break;
-      case "boolean":
-        value = keyValue.value.toLowerCase() === "true";
-        break;
-      case "global":
-        value = this.lua.getGlobal(keyValue.value);
-        break;
-      default:
-        this.report(keyValue.at, `${label(definition)} KeyValue "${keyValue.key}" has unsupported type "${keyValue.type ?? ""}"`);
-        return;
+    if (typeof key === "number" && Number.isNaN(key)) {
+      this.report(keyValue.at, `${owner} KeyValue key "${keyValue.key}" is not a number`);
+      return;
     }
-    if (typeof key === "number" && Number.isNaN(key)) this.report(keyValue.at, `${label(definition)} KeyValue key "${keyValue.key}" is not a number`);
-    else if (typeof value === "number" && Number.isNaN(value)) this.report(keyValue.at, `${label(definition)} KeyValue "${keyValue.key}" value "${keyValue.value}" is not a number`);
-    else this.lua.setField(table, key, value);
+    const value = keyValue.type === "global" ? this.lua.getGlobal(keyValue.value) : this.typedValue(keyValue.type, keyValue.value, keyValue.at, `${owner} KeyValue "${keyValue.key}"`);
+    if (value !== undefined) this.lua.setField(table, key, value);
+  }
+
+  /** `raw` read as a string, number or boolean by `type` (a string when null); undefined, after reporting why, when it cannot be. */
+  private typedValue(type: string | null, raw: string, at: SourceLocation, owner: string): LuaValue | undefined {
+    switch (type ?? "string") {
+      case "string":
+        return raw;
+      case "number": {
+        const value = Number(raw);
+        if (!Number.isNaN(value)) return value;
+        this.report(at, `${owner} value "${raw}" is not a number`);
+        return undefined;
+      }
+      case "boolean":
+        return raw.toLowerCase() === "true";
+      default:
+        this.report(at, `${owner} has unsupported type "${type ?? ""}"`);
+        return undefined;
+    }
+  }
+
+  private applyAnimations(region: Region, definition: FrameDefinition | RegionDefinition): void {
+    for (const group of definition.animations) this.animationGroup(region, group);
+  }
+
+  private animationGroup(region: Region, definition: AnimationGroupDefinition): void {
+    const owner = definition.name === null ? "<AnimationGroup>" : `<AnimationGroup name="${definition.name}">`;
+    const group = region.CreateAnimationGroup(definition.name === null ? null : this.substitute(definition.name, region));
+    const table = this.widgets.tableOf(group);
+    const regionTable = this.widgets.tableOf(region);
+    const { parentKey, parentArray, looping, setToFinalAlpha } = definition.properties;
+    if (parentKey !== undefined) this.lua.setField(regionTable, parentKey, table);
+    if (parentArray !== undefined) this.lua.call(this.append, [regionTable, parentArray, table]);
+    for (const mixin of definition.mixins) {
+      if (this.lua.call(this.mixin, [table, mixin]).values[0] !== true) this.report(definition.at, `${owner} mixin "${mixin}" is not a table`);
+    }
+    for (const keyValue of definition.keyValues) this.applyKeyValue(table, keyValue, owner);
+    if (looping !== undefined) this.attempt(definition.at, `${owner} attribute looping`, () => group.SetLooping(looping));
+    if (setToFinalAlpha !== undefined) group.SetToFinalAlpha(setToFinalAlpha);
+    for (const animation of definition.animations) this.animation(region, group, table, animation);
+    this.applyScripts(group, definition.scripts, owner);
+    this.skip(definition.at, "animation playback");
+    this.widgets.runScript(group, "OnLoad", [], this.errors.phase);
+  }
+
+  private animation(region: Region, group: AnimationGroup, groupTable: LuaTableRef, definition: AnimationDefinition): void {
+    const owner = `<${definition.type}>`;
+    const animation = group.CreateAnimation(definition.type, definition.name === null ? null : this.substitute(definition.name, region));
+    const table = this.widgets.tableOf(animation);
+    const { properties } = definition;
+    if (properties.parentKey !== undefined) this.lua.setField(groupTable, properties.parentKey, table);
+    for (const keyValue of definition.keyValues) this.applyKeyValue(table, keyValue, owner);
+    if (properties.smoothing !== undefined) this.invoke(animation, definition.at, owner, "attribute smoothing", "SetSmoothing", [properties.smoothing]);
+    for (const [method, attributes, fallback] of ANIMATION_METHODS) {
+      if (attributes.every((attribute) => properties[attribute] === undefined)) continue;
+      const args = attributes.map((attribute) => properties[attribute] ?? fallback);
+      this.invoke(animation, definition.at, owner, `attribute ${attributes.join("/")}`, method, args);
+    }
+    const { origin } = definition;
+    if (origin !== null) this.invoke(animation, definition.at, owner, "<Origin>", "SetOrigin", [origin.point, origin.x, origin.y]);
+    const target = this.animationTarget(region, properties);
+    if (target !== null) {
+      if (target.found === null) this.report(definition.at, `${owner} ${target.attribute} "${target.value}" does not exist`);
+      else animation.SetTarget(target.found);
+    }
+    this.applyScripts(animation, definition.scripts, owner);
+    this.widgets.runScript(animation, "OnLoad", [], this.errors.phase);
+  }
+
+  private animationTarget(region: Region, { childKey, targetKey, target }: AnimationDefinition["properties"]): { attribute: string; value: string; found: Region | null } | null {
+    if (childKey !== undefined) return { attribute: "childKey", value: childKey, found: this.keyPath(region, childKey) };
+    if (targetKey !== undefined) return { attribute: "targetKey", value: targetKey, found: this.keyPath(region, targetKey) };
+    if (target !== undefined) return { attribute: "target", value: target, found: this.system.findByName(this.substitute(target, region)) ?? null };
+    return null;
+  }
+
+  private applyMasks(mask: LayeredRegion, definition: TextureDefinition): void {
+    for (const childKey of definition.maskedTextures) {
+      const target = this.keyPath(mask.GetParent(), childKey);
+      if (target instanceof TextureBase) this.attempt(definition.at, `${label(definition)} <MaskedTexture>`, () => target.AddMaskTexture(mask));
+      else this.report(definition.at, `${label(definition)} MaskedTexture childKey "${childKey}" is not a texture`);
+    }
   }
 
   private createRegion(frame: Frame, definition: RegionDefinition, layer: string, subLevel: number): LayeredRegion | null {
@@ -539,7 +673,9 @@ export class XmlLoader {
   }
 
   private applyTexture(texture: LayeredRegion, definition: TextureDefinition): void {
-    const { atlas, useAtlasSize } = definition.properties;
+    const { atlas, useAtlasSize, file, hWrapMode, vWrapMode } = definition.properties;
+    if (file !== undefined) this.call(texture, definition, "file", "SetTexture", [file, hWrapMode, vWrapMode]);
+    else if (hWrapMode !== undefined || vWrapMode !== undefined) this.skip(definition.at, "wrap modes without a file");
     if (atlas !== undefined) this.call(texture, definition, "atlas", "SetAtlas", [atlas, useAtlasSize ?? false]);
     if (definition.color !== null) {
       const color = this.color(definition.color, definition.at, label(definition));
@@ -549,7 +685,6 @@ export class XmlLoader {
     if (coords?.kind === "rect") this.call(texture, definition, "TexCoords", "SetTexCoord", [coords.left, coords.right, coords.top, coords.bottom]);
     if (coords?.kind === "corners") this.call(texture, definition, "TexCoords", "SetTexCoord", [...coords.values]);
     if (definition.gradient !== null) this.skip(definition.at, "<Gradient>");
-    if (definition.maskedTextures.length > 0) this.skip(definition.at, "<MaskedTextures>");
   }
 
   private applyFontString(fontString: FontString, definition: FontStringDefinition): void {
@@ -557,7 +692,10 @@ export class XmlLoader {
       const font = this.fontObject(definition.fontObject, definition.at);
       if (font !== null) fontString.SetFontObject(font);
     }
-    const { font, outline, monochrome } = definition.properties;
+    const { outline, monochrome } = definition.properties;
+    const named = definition.properties.font === undefined ? undefined : this.system.findFont(definition.properties.font);
+    if (named !== undefined) fontString.SetFontObject(named);
+    const font = named === undefined ? definition.properties.font : undefined;
     if (font !== undefined || definition.fontHeight !== null || outline !== undefined || monochrome !== undefined) {
       const current = fontString.GetFont();
       const path = font ?? current?.[0];
@@ -644,6 +782,7 @@ export class XmlLoader {
     if (created === null) return;
     this.applyRegion(created, texture);
     this.applyAnchors(created, texture);
+    this.applyAnimations(created, texture);
     this.call(frame, definition, slot, method, [created], `<${slot}>`);
   }
 
@@ -665,45 +804,49 @@ export class XmlLoader {
     }
   }
 
-  private relativeOf(region: Region, anchor: AnchorDefinition): Region | string | null | undefined {
-    if (anchor.relativeKey !== null) {
-      let current: Region | null = region;
-      for (const segment of anchor.relativeKey.split(".")) {
-        if (current === null) return undefined;
-        current = /^\$parent$/i.test(segment) ? current.GetParent() : this.widgets.regionOf(this.lua.getField(this.widgets.tableOf(current), segment));
-      }
-      return current ?? undefined;
+  /** The region reached from `region` through the dot-separated keys of `path`, where `$parent` steps to the parent. */
+  private keyPath(region: Region, path: string): Region | null {
+    let current: Region | null = region;
+    for (const segment of path.split(".")) {
+      if (current === null) return null;
+      current = /^\$parent$/i.test(segment) ? current.GetParent() : this.widgets.regionOf(this.lua.getField(this.widgets.tableOf(current), segment));
     }
+    return current;
+  }
+
+  private relativeOf(region: Region, anchor: AnchorDefinition): Region | string | null | undefined {
+    if (anchor.relativeKey !== null) return this.keyPath(region, anchor.relativeKey) ?? undefined;
     if (anchor.relativeTo === null) return null;
     if (/^\$parent$/i.test(anchor.relativeTo)) return region.GetParent();
     return this.substitute(anchor.relativeTo, region.GetParent());
   }
 
-  private applyScripts(frame: Frame, definition: FrameDefinition): void {
-    for (const script of definition.scripts) {
-      const handlers = script.actions.flatMap((action) => this.handler(script.handler, action, definition));
+  private applyScripts(object: ScriptObject, scripts: readonly ScriptDefinition[], owner: string): void {
+    for (const script of scripts) {
+      const handlers = script.actions.flatMap((action) => this.handler(script.handler, action, owner));
       const [first, ...rest] = handlers;
       if (first === undefined) continue;
       const combined = rest.length === 0 ? first : this.lua.call(this.chain, handlers).values[0];
       if (!isFunction(combined)) continue;
-      if (!this.widgets.setHandler(frame, script.handler, combined)) this.report(script.at, `${label(definition)} script ${script.handler} is not supported`);
+      const order = script.intrinsicOrder === "none" ? null : script.intrinsicOrder;
+      if (!this.widgets.setHandler(object, script.handler, combined, order)) this.report(script.at, `${owner} script ${script.handler} is not supported`);
     }
   }
 
-  private handler(script: string, action: ScriptAction, definition: FrameDefinition): LuaFunctionRef[] {
+  private handler(script: string, action: ScriptAction, owner: string): LuaFunctionRef[] {
     switch (action.kind) {
       case "body": {
         const compiled = this.errors.run(this.errors.phase, scriptSource(action.source, action.at, HANDLER_PARAMETERS.get(script) ?? "..."), action.at.file).values[0];
         return isFunction(compiled) ? [compiled] : [];
       }
       case "method": {
-        const caller = this.lua.call(this.method, [action.name]).values[0];
+        const caller = this.lua.call(this.method, [action.name, `${action.at.file}:${action.at.line}`]).values[0];
         return isFunction(caller) ? [caller] : [];
       }
       case "function": {
         const global = this.lua.getGlobal(action.name);
         if (isFunction(global)) return [global];
-        this.report(action.at, `${label(definition)} ${script} function "${action.name}" is not defined`);
+        this.report(action.at, `${owner} ${script} function "${action.name}" is not defined`);
         return [];
       }
     }
@@ -724,12 +867,17 @@ export class XmlLoader {
   }
 
   private call(region: Region, definition: ObjectDefinition, attribute: string, method: string, args: unknown[], what = `attribute ${attribute}`): void {
-    const fn: unknown = Reflect.get(region, method);
+    this.invoke(region, definition.at, label(definition), what, method, args);
+  }
+
+  /** Calls `target[method](...args)`, recording `what` as not modelled when the model has no such method. */
+  private invoke(target: object, at: SourceLocation, owner: string, what: string, method: string, args: unknown[]): void {
+    const fn: unknown = Reflect.get(target, method);
     if (typeof fn !== "function") {
-      this.skip(definition.at, what);
+      this.skip(at, what);
       return;
     }
-    this.attempt(definition.at, `${label(definition)} ${what}`, () => Reflect.apply(fn, region, args));
+    this.attempt(at, `${owner} ${what}`, () => Reflect.apply(fn, target, args));
   }
 
   private attempt(at: SourceLocation, what: string, action: () => unknown): void {

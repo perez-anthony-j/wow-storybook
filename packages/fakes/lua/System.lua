@@ -1,7 +1,7 @@
---- The client itself: a Windows client whose window is the size of
---- `UIParent`, running at 60 frames a second with 20 ms latency. Calls that
---- would leave or reload the game do nothing. Every file asset is reported
---- as known, but a path resolves to no file ID.
+--- The client itself: a Windows client, not a GM client, whose window is
+--- the size of `UIParent`, running at 60 frames a second with 20 ms latency.
+--- Calls that would leave or reload the game do nothing. Every file asset
+--- is reported as known, but a path resolves to no file ID.
 
 function GetScreenWidth()
   return UIParent:GetWidth()
@@ -35,6 +35,10 @@ GetAddOnCPUUsage = GetAddOnMemoryUsage
 
 function IsWindowsClient()
   return true
+end
+
+function IsGMClient()
+  return false
 end
 
 function IsMacClient()

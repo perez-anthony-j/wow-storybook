@@ -1,8 +1,7 @@
-import type { Color, DrawLayer } from "@wow-storybook/contracts";
+import type { Color } from "@wow-storybook/contracts";
 import { checkEnum, checkNumber, luaTruthy, optionalNumber, type ColorResult } from "./args.ts";
 import { FRAME_TYPES, Frame } from "./frame.ts";
 import { Texture, objectTypes, type ObjectTypes, type Region, type ScreenRect } from "./region.ts";
-import type { FrameSystem } from "./system.ts";
 
 const SLIDER_TYPES = objectTypes(FRAME_TYPES, "Slider");
 const STATUS_BAR_TYPES = objectTypes(FRAME_TYPES, "StatusBar");
@@ -10,26 +9,6 @@ const ORIENTATIONS = ["HORIZONTAL", "VERTICAL"] as const;
 const FILL_STYLES = ["STANDARD", "REVERSE", "CENTER"] as const;
 
 type Orientation = (typeof ORIENTATIONS)[number];
-
-/** A texture whose rectangle is decided by its frame, not by anchors: a slider's thumb or a status bar's bar. */
-class PlacedTexture extends Texture {
-  private readonly place: (width: number, height: number) => ScreenRect | null;
-
-  constructor(system: FrameSystem, parent: Frame, layer: DrawLayer, place: (width: number, height: number) => ScreenRect | null) {
-    super(system, null, parent, layer, 0);
-    this.place = place;
-  }
-
-  protected override anchorTargets(): Region[] {
-    return [this.parentFrame];
-  }
-
-  protected override solve(): ScreenRect | null {
-    const scale = this.GetEffectiveScale();
-    const width = this.intrinsicWidth() * scale;
-    return this.place(width, this.intrinsicHeight(width) * scale);
-  }
-}
 
 /** The value, range and orientation shared by sliders and status bars. */
 export abstract class ValueFrame extends Frame {
@@ -90,14 +69,16 @@ export abstract class ValueFrame extends Frame {
 /**
  * A value between a minimum and a maximum with a thumb. A vertical slider has
  * its minimum at the top. `SetValue` moves to the nearest step; dragging
- * does so only after `SetObeyStepOnDrag(true)`.
+ * does so only after `SetObeyStepOnDrag(true)`. The thumb has no rectangle
+ * while the slider is not visible.
  */
 export class Slider extends ValueFrame {
   protected override mouseEnabled = true;
+  protected override mouseMotionEnabled = true;
   private step = 0;
   private stepsPerPage = 0;
   private obeyStepOnDrag = false;
-  private thumb: PlacedTexture | null = null;
+  private thumb: Texture | null = null;
 
   protected override objectTypes(): ObjectTypes {
     return SLIDER_TYPES;
@@ -134,7 +115,7 @@ export class Slider extends ValueFrame {
 
   private thumbRect(width: number, height: number): ScreenRect | null {
     const track = this.screenRect();
-    if (track === null) return null;
+    if (track === null || !this.IsVisible()) return null;
     const fraction = this.fraction();
     if (this.orientation === "HORIZONTAL") {
       return { left: track.left + fraction * (track.width - width), bottom: track.bottom + (track.height - height) / 2, width, height };
@@ -142,9 +123,15 @@ export class Slider extends ValueFrame {
     return { left: track.left + (track.width - width) / 2, bottom: track.bottom + (1 - fraction) * (track.height - height), width, height };
   }
 
-  SetThumbTexture(file: unknown): void {
-    this.thumb ??= new PlacedTexture(this.system, this, "ARTWORK", (width, height) => this.thumbRect(width, height));
-    this.thumb.SetTexture(file);
+  SetThumbTexture(value: unknown): void {
+    if (value instanceof Texture) {
+      if (this.thumb !== null && this.thumb !== value) this.thumb.Hide();
+      this.thumb = value;
+    } else {
+      this.thumb ??= this.CreateTexture(undefined, "ARTWORK");
+      this.thumb.SetTexture(value);
+    }
+    this.thumb.placeWith(this, (width, height) => this.thumbRect(width, height));
   }
 
   GetThumbTexture(): Texture | null {
@@ -166,12 +153,13 @@ export class Slider extends ValueFrame {
   }
 }
 
-/** A bar filled to the fraction of its range the value reaches, from the left or bottom unless the fill style says otherwise. */
+/** A bar filled to the fraction of its range the value reaches, from the left or bottom unless the fill style or reverse fill says otherwise. */
 export class StatusBar extends ValueFrame {
   protected override max = 1;
   protected override orientation: Orientation = "HORIZONTAL";
   private fillStyle: (typeof FILL_STYLES)[number] = "STANDARD";
-  private bar: PlacedTexture | null = null;
+  private reverseFill = false;
+  private bar: Texture | null = null;
   private color: Color = { r: 1, g: 1, b: 1, a: 1 };
 
   protected override objectTypes(): ObjectTypes {
@@ -185,19 +173,26 @@ export class StatusBar extends ValueFrame {
     const extent = horizontal ? frame.width : frame.height;
     const length = extent * this.fraction();
     let offset = 0;
-    if (this.fillStyle === "REVERSE") offset = extent - length;
-    else if (this.fillStyle === "CENTER") offset = (extent - length) / 2;
+    if (this.fillStyle === "CENTER") offset = (extent - length) / 2;
+    else if (this.fillStyle === "REVERSE" || this.reverseFill) offset = extent - length;
     return horizontal
       ? { left: frame.left + offset, bottom: frame.bottom, width: length, height: frame.height }
       : { left: frame.left, bottom: frame.bottom + offset, width: frame.width, height: length };
   }
 
-  SetStatusBarTexture(file: unknown): void {
-    if (this.bar === null) {
-      this.bar = new PlacedTexture(this.system, this, "BORDER", () => this.barRect());
-      this.bar.SetVertexColor(this.color.r, this.color.g, this.color.b, this.color.a);
+  SetStatusBarTexture(value: unknown): void {
+    const previous = this.bar;
+    if (value instanceof Texture) {
+      if (previous !== null && previous !== value) previous.Hide();
+      this.bar = value;
+    } else {
+      this.bar ??= this.CreateTexture(undefined, "BORDER");
+      this.bar.SetTexture(value);
     }
-    this.bar.SetTexture(file);
+    if (this.bar !== previous) {
+      this.bar.SetVertexColor(this.color.r, this.color.g, this.color.b, this.color.a);
+      this.bar.placeWith(this, () => this.barRect());
+    }
   }
 
   GetStatusBarTexture(): Texture | null {
@@ -221,5 +216,15 @@ export class StatusBar extends ValueFrame {
 
   GetFillStyle(): string {
     return this.fillStyle;
+  }
+
+  /** A reversed bar fills from the right, or from the top when vertical. */
+  SetReverseFill(reverse: unknown): void {
+    this.reverseFill = luaTruthy(reverse);
+    this.system.invalidate();
+  }
+
+  GetReverseFill(): boolean {
+    return this.reverseFill;
   }
 }

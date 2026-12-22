@@ -237,6 +237,39 @@ describe("CheckButton", () => {
 });
 
 describe("EditBox", () => {
+  it("has its text region and a hidden cursor texture as its first regions, the text inset by the text insets", async () => {
+    const session = await run(
+      "local e = CreateFrame('EditBox', 'E', UIParent)",
+      "e:SetSize(180, 22)",
+      "e:SetPoint('BOTTOMLEFT', UIParent, 'BOTTOMLEFT', 14, 361)",
+      "e:SetFont('Fonts\\\\FRIZQT__.TTF', 10, '')",
+      "e:SetTextInsets(8, 20, 2, 2)",
+      "local fill = e:CreateTexture(nil, 'BACKGROUND')",
+      "local text, cursor, third = e:GetRegions()",
+      "print(e:GetNumRegions(), text:GetObjectType(), cursor:GetObjectType(), third == fill, cursor:IsShown())",
+      "print(text:GetRect())",
+      "print(cursor:GetRect())",
+      "e:SetText('abc')",
+      "print(text:GetText(), text:GetFont())",
+    );
+    expect(session.printed).toEqual(["3 FontString Texture true false", "22 363 152 18", "22 367 2 10", "abc Fonts\\FRIZQT__.TTF 10 "]);
+    expect(session.result().snapshot.nodes.find((node) => node.name === "E")?.text).toBeNull();
+  });
+
+  it("gives the cursor no rectangle while the box is not visible", async () => {
+    const session = await run(
+      "local e = CreateFrame('EditBox', 'E', UIParent)",
+      "e:SetSize(180, 22)",
+      "e:SetPoint('BOTTOMLEFT', UIParent, 'BOTTOMLEFT', 14, 361)",
+      "e:SetFont('Fonts\\\\FRIZQT__.TTF', 10, '')",
+      "e:Hide()",
+      "local text, cursor = e:GetRegions()",
+      "print(cursor:GetRect())",
+      "print(text:GetRect())",
+    );
+    expect(session.printed).toEqual(["nil", "14 361 180 22"]);
+  });
+
   it("sets and gets text, running OnTextChanged with userInput false and OnTextSet", async () => {
     const session = await run(
       "local e = CreateFrame('EditBox')",
@@ -366,7 +399,7 @@ describe("EditBox", () => {
       "print(e:GetTextColor())",
     );
     expect(session.printed).toEqual(["false nil LEFT", "true 1 2 3 4", "Fonts\\ARIALN.TTF 10 OUTLINE", "1 0.5 0.25 1"]);
-    const node = session.result().snapshot.nodes.find((candidate) => candidate.name === "E");
+    const [node] = nodes(session, "FontString", "E");
     expect(node).toMatchObject({
       text: "abcd",
       font: "Fonts\\ARIALN.TTF",
@@ -376,7 +409,6 @@ describe("EditBox", () => {
       justifyH: "RIGHT",
       stringWidth: 20,
       stringHeight: 10,
-      mouseEnabled: true,
     });
   });
 });
@@ -524,6 +556,36 @@ describe("Slider", () => {
     expect(session.result().errors).toEqual([]);
   });
 
+  it("takes a texture object as the thumb and moves it along the track", async () => {
+    const session = await run(
+      ...SLIDER,
+      "local thumb = s:CreateTexture(nil, 'OVERLAY')",
+      "thumb:SetSize(10, 20)",
+      "thumb:SetColorTexture(1, 0, 0, 1)",
+      "s:SetThumbTexture(thumb)",
+      "s:SetMinMaxValues(0, 10)",
+      "s:SetValue(5)",
+      "print(s:GetThumbTexture() == thumb, thumb:GetLeft(), thumb:GetBottom())",
+      "s:SetValue(10)",
+      "print(thumb:GetLeft())",
+    );
+    expect(session.printed).toEqual(["true 45 0", "90"]);
+    expect(session.result().errors).toEqual([]);
+  });
+
+  it("gives the thumb no rectangle while the slider is not visible", async () => {
+    const session = await run(
+      ...SLIDER,
+      "s:SetThumbTexture('Interface\\\\Thumb')",
+      "s:GetThumbTexture():SetSize(10, 20)",
+      "s:Hide()",
+      "print(s:GetThumbTexture():GetRect())",
+      "s:Show()",
+      "print(s:GetThumbTexture():GetLeft())",
+    );
+    expect(session.printed).toEqual(["nil", "0"]);
+  });
+
   it("refuses to anchor to its own thumb", async () => {
     const session = await run(
       ...SLIDER,
@@ -582,6 +644,21 @@ describe("StatusBar", () => {
       "print(t:GetBottom(), t:GetHeight())",
     );
     expect(session.printed).toEqual(["30 50 10", "180 50 REVERSE", "105 50"]);
+  });
+
+  it("takes a texture object as the bar and sizes it to the value", async () => {
+    const session = await run(
+      ...BAR,
+      "bar:SetSize(200, 10)",
+      "local t = bar:CreateTexture(nil, 'ARTWORK')",
+      "t:SetColorTexture(0, 1, 0, 1)",
+      "bar:SetStatusBarTexture(t)",
+      "bar:SetMinMaxValues(0, 4)",
+      "bar:SetValue(1)",
+      "print(bar:GetStatusBarTexture() == t, t:GetWidth(), t:GetHeight())",
+    );
+    expect(session.printed).toEqual(["true 50 10"]);
+    expect(session.result().errors).toEqual([]);
   });
 
   it("tints the bar texture with SetStatusBarColor, before or after the texture exists", async () => {

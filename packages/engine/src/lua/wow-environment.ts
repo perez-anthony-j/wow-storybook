@@ -308,6 +308,20 @@ end
 
 _G.forceinsecure = function() end
 
+_G.CreateSecureDelegate = function(fn)
+  return function(...)
+    return securecallfunction(fn, ...)
+  end
+end
+
+_G.GetCurrentEnvironment = function()
+  return getfenv(2)
+end
+
+_G.GetGlobalEnvironment = function()
+  return _G
+end
+
 _G.scrub = function(...)
   local count, values = select("#", ...), { ... }
   for i = 1, count do

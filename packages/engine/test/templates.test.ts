@@ -238,7 +238,7 @@ describe("XML templates", () => {
     const session = await preview("Errors.xml\nBroken.xml\nCore.lua", {
       "Errors.xml": `<Ui>
         <Frame name="Lost" inherits="NoSuchTemplate"/>
-        <Frame name="Partial" parent="UIParent" useParentLevel="true" wobble="1">
+        <Frame name="Partial" parent="UIParent" drawSwipe="true" wobble="1">
           <Size x="10" y="12"/>
           <Scripts>
             <OnLoad>error("load failed")</OnLoad>
@@ -258,7 +258,22 @@ describe("XML templates", () => {
     ]);
     expect(result.notModelled).toEqual([
       { what: "XML attribute wobble on <Frame>", file: "MyAddon/Errors.xml", line: 3, count: 1 },
-      { what: "attribute useParentLevel", file: "MyAddon/Errors.xml", line: 3, count: 1 },
+      { what: "attribute drawSwipe", file: "MyAddon/Errors.xml", line: 3, count: 1 },
+    ]);
+  });
+
+  it("reports a script method the frame does not have at the XML line, naming the method", async () => {
+    const session = await preview("Methods.xml", {
+      "Methods.xml": `<Ui>
+        <Frame name="NoMethods" parent="UIParent">
+          <Scripts>
+            <OnLoad method="Missing"/>
+          </Scripts>
+        </Frame>
+      </Ui>`,
+    });
+    expect(session.result().errors.map(({ message, file, line, call }) => ({ message, file, line, call }))).toEqual([
+      { message: "MyAddon/Methods.xml:4: attempt to call method 'Missing' (a nil value)", file: "MyAddon/Methods.xml", line: 4, call: "Missing" },
     ]);
   });
 
@@ -279,7 +294,7 @@ describe("XML templates", () => {
       "Core.lua": "for i = 1, 3 do CreateFrame('Frame', nil, UIParent, 'Animated') end",
     });
     expect(session.result().errors).toEqual([]);
-    expect(session.result().notModelled).toEqual([{ what: "<Animations>", file: "MyAddon/Core.lua", line: 1, count: 3 }]);
+    expect(session.result().notModelled).toEqual([{ what: "animation playback", file: "MyAddon/Templates.xml", line: 1, count: 3 }]);
   });
 
   it("records an unknown widget type in XML as not modelled", async () => {
@@ -348,9 +363,9 @@ describe("XML templates", () => {
   it("places problems of a CreateFrame template at the full name of a calling file whose chunk name Lua shortens", async () => {
     const path = "Libraries/SomeVendoredLibrary/WithAVeryLongFolderName/AndMore/Core.lua";
     const session = await preview(`Templates.xml\n${path}`, {
-      "Templates.xml": `<Ui><Frame name="OddTemplate" virtual="true" useParentLevel="true"/></Ui>`,
+      "Templates.xml": `<Ui><Frame name="OddTemplate" virtual="true" drawSwipe="true"/></Ui>`,
       [path]: "\nCreateFrame('Frame', nil, UIParent, 'OddTemplate')",
     });
-    expect(session.result().notModelled).toEqual([{ what: "attribute useParentLevel", file: `MyAddon/${path}`, line: 2, count: 1 }]);
+    expect(session.result().notModelled).toEqual([{ what: "attribute drawSwipe", file: `MyAddon/${path}`, line: 2, count: 1 }]);
   });
 });

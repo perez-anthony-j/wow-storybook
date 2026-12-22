@@ -1,11 +1,4 @@
-import type { AddonFiles } from "@wow-storybook/contracts";
-
-/**
- * TOC file names the loader accepts, most specific first. The client picks a
- * flavor-suffixed TOC over the plain one; which suffixes this client honours
- * is unverified.
- */
-export const TOC_SUFFIXES = ["_Forever", "-Forever", "_Camelot", "_Mainline", "-Mainline", ""] as const;
+import { TOC_SUFFIXES, tocDependencyKind, tocDirective, tocNames, type AddonFiles } from "@wow-storybook/contracts";
 
 /** The text locale of the client the preview stands in for. */
 export const TEXT_LOCALE = "enUS";
@@ -26,29 +19,57 @@ export interface TocProblem {
 
 /**
  * A parsed TOC. `metadata` keys are lower-cased, since the client looks them
- * up without regard to case. `files` are the file lines in order whose load
- * conditions hold, with backslashes turned into slashes, relative to the
- * addon folder.
+ * up without regard to case; when a key repeats, the last line whose load
+ * conditions hold wins. `files` are the file lines in order whose load
+ * conditions hold, with backslashes turned into slashes and the `[Family]`
+ * and `[Game]` path tokens replaced, relative to the addon folder.
+ * `dependencies` collects every `Dep…` and `RequiredDep…` line and
+ * `optionalDependencies` every `OptionalDep…` line, in order.
  */
 export interface Toc {
   readonly path: string;
   readonly metadata: ReadonlyMap<string, string>;
   readonly files: readonly string[];
+  readonly dependencies: readonly string[];
+  readonly optionalDependencies: readonly string[];
   readonly problems: readonly TocProblem[];
 }
 
-const DIRECTIVE = /^##\s*([^:]+?)\s*:\s*(.*?)\s*$/;
 const TRAILING_CONDITIONS = /(?:\s*\[[^\]]*\])+\s*$/;
 const CONDITION = /\[\s*([^\s\]]+)\s*([^\]]*)\]/g;
+const PATH_TOKEN = /\[(family|game)\]/gi;
+const PATH_TOKENS: Readonly<Record<string, string>> = { family: "Mainline", game: "Camelot" };
 
 type Condition = (values: readonly string[]) => boolean;
 
+const allowLoad: Condition = (values) => values.includes("game") || values.includes("both");
+const allowLoadGameType: Condition = (values) => values.some((value) => GAME_TYPES.has(value));
+const excludeLoadGameType: Condition = (values) => !values.some((value) => GAME_TYPES.has(value));
+
 const CONDITIONS: ReadonlyMap<string, Condition> = new Map([
-  ["allowloadgametype", (values) => values.some((value) => GAME_TYPES.has(value))],
-  ["excludeloadgametype", (values) => !values.some((value) => GAME_TYPES.has(value))],
+  ["allowloadgametype", allowLoadGameType],
+  ["excludeloadgametype", excludeLoadGameType],
   ["allowloadtextlocale", (values) => values.includes(TEXT_LOCALE.toLowerCase())],
   ["excludeloadtextlocale", (values) => !values.includes(TEXT_LOCALE.toLowerCase())],
+  ["allowload", allowLoad],
+  ["allowloadenvironment", (values) => values.includes("global")],
+  ["loadintoenvironment", () => true],
+  ["bootstrap", () => false],
 ]);
+
+const ADDON_CONDITIONS: readonly (readonly [key: string, condition: Condition])[] = [
+  ["allowload", allowLoad],
+  ["allowloadgametype", allowLoadGameType],
+  ["excludeloadgametype", excludeLoadGameType],
+];
+
+function conditionValues(rest: string): string[] {
+  return rest.toLowerCase().split(/[\s,]+/).filter((value) => value !== "");
+}
+
+function trailingConditions(line: string): [name: string, rest: string][] {
+  return [...(TRAILING_CONDITIONS.exec(line)?.[0] ?? "").matchAll(CONDITION)].map(([, name = "", rest = ""]) => [name, rest]);
+}
 
 /**
  * Whether every `[Condition value, value]` group at the end of the file line
@@ -58,43 +79,77 @@ const CONDITIONS: ReadonlyMap<string, Condition> = new Map([
  */
 function conditionsHold(line: string, number: number, problems: TocProblem[]): boolean {
   let holds = true;
-  for (const [, name = "", rest = ""] of (TRAILING_CONDITIONS.exec(line)?.[0] ?? "").matchAll(CONDITION)) {
+  for (const [name, rest] of trailingConditions(line)) {
     const condition = CONDITIONS.get(name.toLowerCase());
     if (condition === undefined) {
       problems.push({ line: number, message: `Unknown TOC load condition [${name}] on ${line.replace(TRAILING_CONDITIONS, "")}` });
       holds = false;
-    } else if (!condition(rest.toLowerCase().split(/[\s,]+/).filter((value) => value !== ""))) {
+    } else if (!condition(conditionValues(rest))) {
       holds = false;
     }
   }
   return holds;
 }
 
+/**
+ * A directive value without its trailing load conditions, or null when they
+ * do not hold. Trailing brackets that are not all known conditions are part
+ * of the value.
+ */
+function directiveValue(value: string): string | null {
+  const groups = trailingConditions(value);
+  const outcomes = groups.flatMap(([name, rest]) => {
+    const condition = CONDITIONS.get(name.toLowerCase());
+    return condition === undefined ? [] : [condition(conditionValues(rest))];
+  });
+  if (groups.length === 0 || outcomes.length < groups.length) return value;
+  return outcomes.every((holds) => holds) ? value.replace(TRAILING_CONDITIONS, "") : null;
+}
+
 export function parseToc(path: string, text: string): Toc {
   const metadata = new Map<string, string>();
   const files: string[] = [];
+  const dependencies: string[] = [];
+  const optionalDependencies: string[] = [];
   const problems: TocProblem[] = [];
   for (const [index, raw] of text.split(/\r?\n/).entries()) {
     const line = raw.trim();
-    const directive = DIRECTIVE.exec(line);
+    const directive = tocDirective(line);
     if (directive !== null) {
-      const [, key = "", value = ""] = directive;
-      metadata.set(key.toLowerCase(), value);
+      const value = directiveValue(directive.value);
+      if (value === null) continue;
+      metadata.set(directive.key, value);
+      const kind = tocDependencyKind(directive.key);
+      if (kind === "required") dependencies.push(...tocNames(value));
+      else if (kind === "optional") optionalDependencies.push(...tocNames(value));
     } else if (line !== "" && !line.startsWith("#") && conditionsHold(line, index + 1, problems)) {
-      files.push(line.replace(TRAILING_CONDITIONS, "").replaceAll("\\", "/"));
+      files.push(
+        line
+          .replace(TRAILING_CONDITIONS, "")
+          .replace(PATH_TOKEN, (_token, name: string) => PATH_TOKENS[name.toLowerCase()] ?? name)
+          .replaceAll("\\", "/"),
+      );
     }
   }
-  return { path, metadata, files, problems };
+  return { path, metadata, files, dependencies, optionalDependencies, problems };
+}
+
+/**
+ * Whether the client loads the addon at all: its `AllowLoad`,
+ * `AllowLoadGameType` and `ExcludeLoadGameType` fields, each absent or
+ * holding for this client.
+ */
+export function loadsInThisClient(toc: Toc): boolean {
+  return ADDON_CONDITIONS.every(([key, condition]) => {
+    const value = toc.metadata.get(key);
+    return value === undefined || condition(conditionValues(value));
+  });
 }
 
 /** The comma-separated names of a list field such as `SavedVariables`. */
 export function tocList(toc: Toc, key: string): string[] {
   const value = toc.metadata.get(key.toLowerCase());
-  if (value === undefined) return [];
-  return value
-    .split(",")
-    .map((name) => name.trim())
-    .filter((name) => name !== "");
+  return value === undefined ? [] : tocNames(value);
 }
 
 /**
@@ -128,10 +183,11 @@ export class AddonDirectory {
       .sort();
   }
 
-  /** The most specific TOC for the addon, or null when it has none. */
+  /** The most specific TOC named after the addon's folder, or null when it has none. */
   tocPath(): string | null {
+    const folder = this.addon.slice(this.addon.lastIndexOf("/") + 1);
     for (const suffix of TOC_SUFFIXES) {
-      const path = this.resolve(`${this.addon}${suffix}.toc`);
+      const path = this.resolve(`${folder}${suffix}.toc`);
       if (path !== null) return path;
     }
     return null;

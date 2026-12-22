@@ -211,10 +211,11 @@ describe("shipped fakes and client data routes", () => {
     }
   });
 
-  it("refuses the client route when no client data was given", async () => {
+  it("answers not found on the client route when no client data was given, and refuses it without the token", async () => {
     const server = await startPreviewServer({ addonsRoot, entry: FAKE_ENTRY });
     try {
-      expect(await raw(server.url, `/client/Fonts/frizqt__.ttf?token=${server.token}`)).toEqual(forbidden);
+      expect(await raw(server.url, `/client/Fonts/frizqt__.ttf?token=${server.token}`)).toEqual({ status: 404, body: "not found" });
+      expect(await raw(server.url, "/client/Fonts/frizqt__.ttf?token=wrong")).toEqual(forbidden);
     } finally {
       await server.close();
     }
@@ -222,7 +223,7 @@ describe("shipped fakes and client data routes", () => {
 });
 
 describe("preview command", () => {
-  it("writes a PNG and a report naming the fixture frames", async () => {
+  it("writes a PNG of the addon's window and a report naming the fixture frames", async () => {
     const out = join(workDir, "ok.png");
     const json = join(workDir, "ok.json");
     const reportFile = join(workDir, "ok.txt");
@@ -237,9 +238,10 @@ describe("preview command", () => {
     expect(result.exitCode).toBe(0);
     const png = await readFile(out);
     expect(png.subarray(0, 8)).toEqual(PNG_SIGNATURE);
-    expect(pngSize(png)).toEqual({ width: 1366, height: 768 });
+    expect(pngSize(png)).toEqual({ width: 316, height: 216 });
     const lines = result.text.split("\n");
     expect(lines).toContain("Layout report: Fixture / basic");
+    expect(lines).toContain(`- ${out}: FixturePanel 316x216 at 392,292`);
     expect(lines).toContain("Errors (0):");
     expect(lines).toContain("Not modelled (1):");
     expect(lines).toContain("- <Animations> at Fixture/Frames.xml:4 x2");
@@ -266,11 +268,60 @@ describe("preview command", () => {
     expect(result.exitCode).toBe(1);
     const png = await readFile(out);
     expect(png.subarray(0, 8)).toEqual(PNG_SIGNATURE);
-    expect(pngSize(png)).toEqual({ width: 1366, height: 768 });
+    expect(pngSize(png)).toEqual({ width: 316, height: 216 });
     const lines = (await readFile(reportFile, "utf8")).split("\n");
     expect(lines).toContain("Layout report: Fixture / broken");
     expect(lines).toContain("Errors (1):");
     expect(lines).toContain("- attempt to index a nil value at Fixture/Main.lua:7 phase=story");
+  }, 120_000);
+
+  it("writes the whole screen and every node with full", async () => {
+    const out = join(workDir, "full.png");
+    const result = await runPreviewCommand({ addonDir: join(addonsRoot, "Fixture"), story: "basic", out, entry: FAKE_ENTRY, full: true });
+    expect(pngSize(await readFile(out))).toEqual({ width: 1366, height: 768 });
+    expect(result.text.split("\n")).toContain(`- ${out}: the whole screen 1365.33x768`);
+  }, 120_000);
+
+  it("writes one image per window, the largest at the given path and the others after their names or places", async () => {
+    const addonDir = join(addonsRoot, "Windows");
+    await mkdir(addonDir, { recursive: true });
+    await writeFile(join(addonDir, "Windows.toc"), "## Interface: 16001\nWindows.lua\n");
+    await writeFile(
+      join(addonDir, "Windows.lua"),
+      [
+        'CreateFrame("Frame", "WindowsMain", UIParent):SetSize(300, 200)',
+        'WindowsMain:SetPoint("BOTTOMLEFT", 100, 50)',
+        'local small = CreateFrame("Frame", "WindowsSmall", UIParent)',
+        'small:SetSize(40, 30)',
+        'small:SetPoint("BOTTOMLEFT", 600, 400)',
+        'local unnamed = CreateFrame("Frame", nil, UIParent)',
+        'unnamed:SetSize(20, 10)',
+        'unnamed:SetPoint("BOTTOMLEFT", 700, 400)',
+        'CreateFrame("Frame", "WindowsClosed", UIParent):Hide()',
+        "",
+      ].join("\n"),
+    );
+    const out = join(workDir, "windows.png");
+    const result = await runPreviewCommand({ addonDir, out });
+    expect(pngSize(await readFile(out))).toEqual({ width: 316, height: 216 });
+    expect(pngSize(await readFile(join(workDir, "windows.WindowsSmall.png")))).toEqual({ width: 56, height: 46 });
+    expect(pngSize(await readFile(join(workDir, "windows.3.png")))).toEqual({ width: 36, height: 26 });
+    const lines = result.text.split("\n");
+    expect(lines).toContain("Images (3):");
+    expect(lines).toContain(`- ${out}: WindowsMain 316x216 at 92,42`);
+    expect(lines).toContain(`- ${join(workDir, "windows.WindowsSmall.png")}: WindowsSmall 56x46 at 592,392`);
+  }, 120_000);
+
+  it("writes no image and says what to do when the addon shows no window", async () => {
+    const addonDir = join(addonsRoot, "Closed");
+    await mkdir(addonDir, { recursive: true });
+    await writeFile(join(addonDir, "Closed.toc"), "## Interface: 16001\nClosed.lua\n");
+    await writeFile(join(addonDir, "Closed.lua"), 'CreateFrame("Frame", "ClosedWindow", UIParent):Hide()\n');
+    const out = join(workDir, "closed.png");
+    const result = await runPreviewCommand({ addonDir, out });
+    await expect(readFile(out)).rejects.toThrow();
+    expect(result.report.images).toEqual([]);
+    expect(result.text).toContain("No window: Closed has no visible top-level frame after story (none), so no image was written.");
   }, 120_000);
 
   it("runs an addon through the real engine in the default page", async () => {
@@ -297,5 +348,28 @@ describe("preview command", () => {
     const lines = result.text.split("\n");
     expect(lines).toContain("  RealPanel Frame 100,50 300x200");
     expect(lines).toContain("    RealInner Frame 110,60 280x180");
+  }, 120_000);
+
+  it("gives the addon the global strings and UI colours found in the client data", async () => {
+    const addonDir = join(addonsRoot, "Tables");
+    const clientData = join(workDir, "client-tables");
+    await mkdir(addonDir, { recursive: true });
+    await mkdir(clientData, { recursive: true });
+    await writeFile(join(clientData, "global-strings.json"), JSON.stringify({ TABLES_TEST_LABEL: "twelve chars" }));
+    await writeFile(join(clientData, "ui-colors.json"), JSON.stringify([{ baseTag: "TABLES_TEST_COLOR", color: { r: 0.5, g: 0, b: 0, a: 1 } }]));
+    await writeFile(join(addonDir, "Tables.toc"), "## Interface: 16001\n## Title: Tables\nTables.lua\n");
+    await writeFile(
+      join(addonDir, "Tables.lua"),
+      [
+        'local panel = CreateFrame("Frame", "TablesPanel", UIParent)',
+        "local first = C_UIColor.GetColors()[1]",
+        "panel:SetSize(#TABLES_TEST_LABEL, first.color.r * 100 + #first.baseTag)",
+        'panel:SetPoint("BOTTOMLEFT", 0, 0)',
+        "",
+      ].join("\n"),
+    );
+    const result = await runPreviewCommand({ addonDir, out: join(workDir, "tables.png"), clientData });
+    expect(result.report.errors).toEqual([]);
+    expect(result.text.split("\n")).toContain("  TablesPanel Frame 0,0 12x67");
   }, 120_000);
 });

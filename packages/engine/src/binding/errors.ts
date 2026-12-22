@@ -1,4 +1,12 @@
-import type { LuaCallResult, LuaErrorRecord, LuaFunctionRef, LuaRuntime, LuaValue, NotModelled } from "@wow-storybook/contracts";
+import {
+  CLIENT_ADDONS_DIRECTORY,
+  type LuaCallResult,
+  type LuaErrorRecord,
+  type LuaFunctionRef,
+  type LuaRuntime,
+  type LuaValue,
+  type NotModelled,
+} from "@wow-storybook/contracts";
 
 export type Phase = LuaErrorRecord["phase"];
 type LuaError = NonNullable<LuaCallResult["error"]>;
@@ -6,6 +14,12 @@ type LuaError = NonNullable<LuaCallResult["error"]>;
 const POSITION = /^(.+?):(\d+): /s;
 const NIL_ACCESS = /attempt to (call|index) (global|field|method|local|upvalue) '([^']+)' \(a nil value\)/;
 const TRACEBACK_LINE = /^\s*(.+?):(\d+):/;
+const SHORTENED_FRAME = /^(\s*)(\.\.\.[^:\n]+):/gm;
+
+/** Whether `file` is one of the client's own files. */
+export function isClientFile(file: string): boolean {
+  return file.startsWith(`${CLIENT_ADDONS_DIRECTORY}/`);
+}
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -36,15 +50,27 @@ export class NotModelledLog {
  * value: the global, method or field name, with a field qualified by the
  * dotted path in front of it on the failing source line when that path
  * starts at a global table.
+ *
+ * Errors raised by the client's own code go to `clientRecords` instead of
+ * `records`: every error recorded while `loadingClient` says the client's
+ * addons are loading or inside {@link duringClient}, and every error located
+ * in a client file, whatever code called it. A stack keeps
+ * the addon code that led to such an error; its shortened chunk names are
+ * replaced by the full ones.
  */
 export class ErrorLog {
   readonly records: LuaErrorRecord[] = [];
+  readonly clientRecords: LuaErrorRecord[] = [];
   private readonly lua: LuaRuntime;
   private readonly sources = new Map<string, string>();
+  private readonly resolved = new Map<string, string>();
   private current: Phase = "load";
+  private readonly loadingClient: () => boolean;
+  private inClient = false;
 
-  constructor(lua: LuaRuntime) {
+  constructor(lua: LuaRuntime, loadingClient: () => boolean) {
     this.lua = lua;
+    this.loadingClient = loadingClient;
   }
 
   get phase(): Phase {
@@ -61,7 +87,21 @@ export class ErrorLog {
   }
 
   record(error: LuaError, phase: Phase = this.current): void {
-    this.records.push({ ...error, call: error.call ?? this.missingName(error), phase });
+    const stack = error.stack === null ? null : error.stack.replace(SHORTENED_FRAME, (_, indent: string, file: string) => `${indent}${this.resolveFile(file)}:`);
+    const record = { ...error, stack, call: error.call ?? this.missingName(error), phase };
+    const client = this.loadingClient() || this.inClient || (record.file !== null && isClientFile(record.file));
+    (client ? this.clientRecords : this.records).push(record);
+  }
+
+  /** Runs `action`, filing every error it records as the client's. */
+  duringClient(action: () => void): void {
+    const previous = this.inClient;
+    this.inClient = true;
+    try {
+      action();
+    } finally {
+      this.inClient = previous;
+    }
   }
 
   /** Records `message` raised from Lua with traceback `stack`, taking file and line from the message. */
@@ -93,10 +133,17 @@ export class ErrorLog {
     return result;
   }
 
-  private resolveFile(file: string): string {
+  /** `file` as a traceback names it, with a chunk name shortened to `...<tail>` replaced by the full name of a chunk run so far that ends in that tail. */
+  resolveFile(file: string): string {
     if (!file.startsWith("...")) return file;
+    const known = this.resolved.get(file);
+    if (known !== undefined) return known;
     const tail = file.slice(3);
-    for (const name of this.sources.keys()) if (name.endsWith(tail)) return name;
+    for (const name of this.sources.keys()) {
+      if (!name.endsWith(tail)) continue;
+      this.resolved.set(file, name);
+      return name;
+    }
     return file;
   }
 

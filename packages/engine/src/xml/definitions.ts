@@ -98,12 +98,16 @@ export type ScriptAction =
 
 /**
  * One handler under `<Scripts>`. As read, `actions` holds at most one action
- * and `inherit` is the element's `inherit` attribute. After resolution
- * `inherit` is null and `actions` lists everything the handler runs, in order.
+ * and `inherit` and `intrinsicOrder` are the element's attributes. After
+ * resolution `inherit` is null and `actions` lists everything the handler
+ * runs, in order; `intrinsicOrder` is `precall` or `postcall` for a handler
+ * of an intrinsic definition (`precall` when the attribute is absent) and
+ * null for every other handler, including an intrinsic's `none`.
  */
 export interface ScriptDefinition {
   readonly handler: string;
   readonly inherit: "prepend" | "append" | null;
+  readonly intrinsicOrder: "precall" | "postcall" | "none" | null;
   readonly actions: readonly ScriptAction[];
   readonly at: SourceLocation;
 }
@@ -114,7 +118,7 @@ export interface ScriptDefinition {
  * `inherits`, `mixins` and `secureMixins` are the comma-separated lists of
  * their attributes, in order. `extraAttributes` holds every attribute the
  * reader has no typed field for, verbatim. `animations` holds the
- * `<AnimationGroup>` elements under `<Animations>`; `extraChildren` holds
+ * `<AnimationGroup>` definitions under `<Animations>`; `extraChildren` holds
  * child elements the reader does not model.
  */
 export interface ObjectDefinition {
@@ -130,7 +134,7 @@ export interface ObjectDefinition {
   readonly anchors: readonly AnchorDefinition[];
   readonly keyValues: readonly KeyValueDefinition[];
   readonly scripts: readonly ScriptDefinition[];
-  readonly animations: readonly XmlElement[];
+  readonly animations: readonly AnimationGroupDefinition[];
   readonly extraChildren: readonly XmlElement[];
 }
 
@@ -336,14 +340,76 @@ export interface FontFamilyDefinition {
   readonly members: readonly FontFamilyMember[];
 }
 
-/** A top-level `<AnimationGroup>`, kept as its element. */
+export interface AnimationGroupValues {
+  parentKey: string;
+  parentArray: string;
+  looping: string;
+  setToFinalAlpha: boolean;
+}
+
+/** Attributes of the animation elements (`<Alpha>`, `<Translation>`, `<Scale>`, `<Rotation>`, `<FlipBook>`...). */
+export interface AnimationValues {
+  parentKey: string;
+  childKey: string;
+  target: string;
+  targetKey: string;
+  duration: number;
+  order: number;
+  startDelay: number;
+  endDelay: number;
+  smoothing: string;
+  fromAlpha: number;
+  toAlpha: number;
+  offsetX: number;
+  offsetY: number;
+  offsetU: number;
+  offsetV: number;
+  scaleX: number;
+  scaleY: number;
+  fromScaleX: number;
+  fromScaleY: number;
+  toScaleX: number;
+  toScaleY: number;
+  degrees: number;
+  radians: number;
+  flipBookRows: number;
+  flipBookColumns: number;
+  flipBookFrames: number;
+  flipBookFrameWidth: number;
+  flipBookFrameHeight: number;
+}
+
+/** `<Origin point=>` of a scale or rotation, with its `<Offset>`. */
+export interface AnimationOrigin {
+  readonly point: string;
+  readonly x: number;
+  readonly y: number;
+}
+
+/** One animation of a group; `type` is the element name. */
+export interface AnimationDefinition {
+  readonly kind: "animation";
+  readonly type: string;
+  readonly at: SourceLocation;
+  readonly name: string | null;
+  readonly properties: Partial<AnimationValues>;
+  readonly origin: AnimationOrigin | null;
+  readonly keyValues: readonly KeyValueDefinition[];
+  readonly scripts: readonly ScriptDefinition[];
+}
+
+/** An `<AnimationGroup>`, at the top level as a template or under `<Animations>`. After resolution `inherits` is empty. */
 export interface AnimationGroupDefinition {
   readonly kind: "animationGroup";
   readonly at: SourceLocation;
   readonly name: string | null;
   readonly virtual: boolean;
   readonly inherits: readonly string[];
-  readonly element: XmlElement;
+  readonly mixins: readonly string[];
+  readonly properties: Partial<AnimationGroupValues>;
+  readonly keyValues: readonly KeyValueDefinition[];
+  readonly scripts: readonly ScriptDefinition[];
+  readonly animations: readonly AnimationDefinition[];
 }
 
 /** `<Script file=>`; `file` is as written, relative to the XML file. */

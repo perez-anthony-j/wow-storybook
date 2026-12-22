@@ -1,8 +1,10 @@
 export type { ColorResult } from "./args.ts";
+export { Animation, AnimationGroup } from "./animation.ts";
 export { UnknownFrameTypeError, WidgetError } from "./errors.ts";
 export { Font } from "./fontobject.ts";
 export { GameTooltip } from "./tooltip.ts";
 export { Button, CheckButton } from "./button.ts";
+export { Cooldown } from "./cooldown.ts";
 export { EditBox } from "./editbox.ts";
 export { Frame } from "./frame.ts";
 export { InputController } from "./input.ts";
@@ -23,7 +25,7 @@ export {
   type RectResult,
   type ScreenRect,
 } from "./region.ts";
-export { FrameSystem, noScripts, unknownTextureInfo, type ScreenSize, type ScriptHost, type TextureInfo, type TextureKind, type TextureSize } from "./system.ts";
+export { CLIENT_OWNER, FrameSystem, noScripts, unknownTextureInfo, type OwnerSource, type ScreenSize, type ScriptHost, type TextureInfo, type TextureKind, type TextureSize } from "./system.ts";
 export {
   fakeTextMeasurer,
   layoutText,

@@ -96,7 +96,7 @@ describe("parseTopLevelTables", () => {
   it("handles long strings, negative numbers and expression values", () => {
     const [found] = parseTopLevelTables('local T = { a = [[x]], b = -3, c = f(1, {2}), d = true, [ "k" ] = "v", "pos" }');
     const fields = Object.fromEntries(found?.table.fields ?? []);
-    expect(fields).toEqual({ a: "x", b: null, c: null, d: true, k: "v" });
+    expect(fields).toEqual({ a: "x", b: -3, c: null, d: true, k: "v" });
     expect(found?.table.items).toEqual(["pos"]);
   });
 });

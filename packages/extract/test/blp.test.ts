@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decodeBlp } from "../src/blp.ts";
-import { BlpFormatError } from "../src/errors.ts";
+import { BlpFormatError, decodeBlp } from "@wow-storybook/contracts";
 
 const DATA_OFFSET = 1172;
 

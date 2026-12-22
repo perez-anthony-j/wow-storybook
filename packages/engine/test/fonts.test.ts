@@ -377,6 +377,19 @@ describe("XML fonts", () => {
     expect(session.result().errors).toEqual([]);
   });
 
+  it("takes a FontString font attribute that names a font object as that font object, and any other as a font file", async () => {
+    const session = await runXml(
+      `<Ui>${FONTS.slice(4, -5)}<Frame name="Host" parent="UIParent"><Layers><Layer level="ARTWORK">
+        <FontString name="Named" font="BigFont" text="abcd"/>
+        <FontString name="Filed" font="Fonts\\ARIALN.TTF" inherits="BaseFont" text="x"/>
+      </Layer></Layers></Frame></Ui>`,
+      "print(Named:GetFontObject() == BigFont, Named:GetFont())",
+      "print(Filed:GetFontObject() == BaseFont, Filed:GetFont())",
+    );
+    expect(session.printed).toEqual(["true Fonts\\FRIZQT__.TTF 20 ", "true Fonts\\ARIALN.TTF 12 "]);
+    expect(session.result().errors).toEqual([]);
+  });
+
   it("applies Button <NormalFont style=> and reports an unknown font object once", async () => {
     const session = await runXml(
       `<Ui>${FONTS.slice(4, -5)}

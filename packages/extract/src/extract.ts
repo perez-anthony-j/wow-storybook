@@ -1,13 +1,18 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { API_DOCS_FILE, ATLASES_FILE, GLOBAL_STRINGS_FILE, UI_COLORS_FILE } from "@wow-storybook/contracts";
 import { dirname, join } from "node:path";
+import { parseApiDocs } from "./api-docs.ts";
 import { parseApiDocumentation } from "./api-names.ts";
+import { UI_TEXTURE_ATLAS_FILE_ID, UI_TEXTURE_ATLAS_MEMBER_FILE_ID, parseAtlases } from "./atlases.ts";
 import { replaceDirectory } from "./atomic.ts";
 import { parseBuildInfo } from "./build-info.ts";
 import { ArchiveReader, READER_NAME } from "./casc.ts";
-import { InstallNotFoundError, ProductNotFoundError } from "./errors.ts";
+import { ClientTableUnavailableError, InstallNotFoundError, ProductNotFoundError } from "./errors.ts";
+import { GLOBAL_STRINGS_FILE_ID, parseGlobalStrings } from "./global-strings.ts";
 import { ensureListfile, isFont, isInterfaceCode, isTexture, parseListfile } from "./listfile.ts";
 import { hashFileList, writeManifest, type Manifest } from "./manifest.ts";
 import { TEXTURE_INDEX_FILE } from "./texture.ts";
+import { GLOBAL_COLOR_FILE_ID, parseUiColors } from "./ui-colors.ts";
 
 export interface ExtractOptions {
   installDir: string;
@@ -26,6 +31,7 @@ export interface ProgressEvent {
 export const API_NAMES_FILE = "api-names.json";
 
 const API_DOC_SOURCE = /^interface\/addons\/blizzard_apidocumentation(generated)?\/.+\.lua$/;
+const API_DOC_TABLES = /^interface\/addons\/blizzard_apidocumentationgenerated\/.+\.lua$/;
 
 export function interfaceVersionFromBuild(build: string): number {
   const [major = 0, minor = 0, patch = 0] = build.split(".").map(Number);
@@ -42,6 +48,14 @@ async function writeInto(root: string, relative: string, data: Buffer | string):
   const file = join(root, relative);
   await mkdir(dirname(file), { recursive: true });
   await writeFile(file, data);
+}
+
+function readTable(reader: ArchiveReader, name: string, fileDataId: number): Buffer {
+  const data = reader.read(fileDataId);
+  if (data === null) {
+    throw new ClientTableUnavailableError(name, fileDataId);
+  }
+  return data;
 }
 
 export async function extractClientData(options: ExtractOptions): Promise<Manifest> {
@@ -94,6 +108,7 @@ export async function extractClientData(options: ExtractOptions): Promise<Manife
 
     const written: string[] = [];
     const apiSources: string[] = [];
+    const apiDocTables: string[] = [];
     let totalBytes = 0;
     let unreadable = 0;
 
@@ -111,6 +126,9 @@ export async function extractClientData(options: ExtractOptions): Promise<Manife
           if (API_DOC_SOURCE.test(name)) {
             apiSources.push(data.toString("utf8"));
           }
+          if (API_DOC_TABLES.test(name)) {
+            apiDocTables.push(data.toString("utf8"));
+          }
         }
         done += 1;
         if (done % 250 === 0 || done === group.size) {
@@ -123,6 +141,17 @@ export async function extractClientData(options: ExtractOptions): Promise<Manife
 
     const api = parseApiDocumentation(apiSources);
     await writeInto(staged, API_NAMES_FILE, `${JSON.stringify(api, null, 2)}\n`);
+    const apiDocs = parseApiDocs(apiDocTables);
+    await writeInto(staged, API_DOCS_FILE, JSON.stringify(apiDocs.docs));
+    const globalStrings = parseGlobalStrings(readTable(reader, "GlobalStrings.db2", GLOBAL_STRINGS_FILE_ID));
+    await writeInto(staged, GLOBAL_STRINGS_FILE, JSON.stringify(globalStrings));
+    const uiColors = parseUiColors(readTable(reader, "GlobalColor.db2", GLOBAL_COLOR_FILE_ID));
+    await writeInto(staged, UI_COLORS_FILE, JSON.stringify(uiColors));
+    const atlases = parseAtlases(
+      readTable(reader, "UiTextureAtlas.db2", UI_TEXTURE_ATLAS_FILE_ID),
+      readTable(reader, "UiTextureAtlasMember.db2", UI_TEXTURE_ATLAS_MEMBER_FILE_ID),
+    );
+    await writeInto(staged, ATLASES_FILE, JSON.stringify(atlases));
     await writeInto(staged, TEXTURE_INDEX_FILE, JSON.stringify(textureIndex));
 
     const manifest: Manifest = {
@@ -141,6 +170,13 @@ export async function extractClientData(options: ExtractOptions): Promise<Manife
         apiFunctions: api.functions.length,
         apiNamespaceMembers: Object.values(api.namespaces).reduce((sum, ns) => sum + ns.functions.length, 0),
         apiEvents: api.events.length,
+        apiDocFunctions: apiDocs.docs.functions.length,
+        apiDocEnums: Object.keys(apiDocs.docs.enums).length,
+        apiDocConstants: Object.keys(apiDocs.docs.constants).length,
+        apiDocUnparsed: apiDocs.unparsed,
+        globalStrings: Object.keys(globalStrings).length,
+        uiColors: uiColors.length,
+        atlases: Object.keys(atlases).length,
         unreadable,
       },
       totalBytes,

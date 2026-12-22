@@ -6,6 +6,7 @@
   "exports": { ".": "./src/index.ts" },
   "bin": { "extract": "./src/main.ts" },
   "dependencies": {
-    "@jamiephan/casclib": "1.0.0"
+    "@jamiephan/casclib": "1.0.0",
+    "@wow-storybook/contracts": "workspace:*"
   }
 }

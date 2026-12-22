@@ -1,5 +1,6 @@
 --- Atlas lookups. Every atlas name is reported as a 32 by 32 atlas covering
---- its whole file; the real dimensions are not known to fakes.
+--- its whole file; the real dimensions are not known to fakes. With the
+--- client's atlases the preview replaces GetAtlasInfo after the fakes run.
 
 C_Texture = {}
 

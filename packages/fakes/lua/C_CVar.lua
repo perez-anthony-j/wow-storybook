@@ -1,8 +1,7 @@
 --- Console variables. The variables below exist with these defaults; any
 --- other name reads as nil until it is set or registered. Names are
 --- case-insensitive, values are stored as strings, and a set fires
---- `CVAR_UPDATE`. Also defines the bare `GetCVar`, `SetCVar`, `GetCVarBool`
---- and `GetCVarDefault`.
+--- `CVAR_UPDATE`.
 
 local FireEvent = Preview.FireEvent
 
@@ -50,6 +49,8 @@ local DEFAULTS = {
   timeMgrUseMilitaryTime = "0",
   uiScale = "1",
   UnitNameFriendlyPlayerName = "1",
+  userFontScale = "1",
+  userFontScaleGlue = "1",
   useUiScale = "0",
   whisperMode = "inline",
 }
@@ -119,8 +120,3 @@ end
 function C_CVar.ResetCVar(name)
   return C_CVar.SetCVar(name, nil)
 end
-
-GetCVar = C_CVar.GetCVar
-GetCVarBool = C_CVar.GetCVarBool
-GetCVarDefault = C_CVar.GetCVarDefault
-SetCVar = C_CVar.SetCVar
