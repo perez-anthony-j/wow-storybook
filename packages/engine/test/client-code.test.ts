@@ -157,9 +157,21 @@ describe("client code", () => {
   });
 });
 
+describe("ErrorLog", () => {
+  it("files errors as the client's while the client's addons load", () => {
+    let loadingClient = true;
+    const log = new ErrorLog(lua, () => loadingClient);
+    log.record({ message: "no such file", file: null, line: null, call: null, stack: null });
+    loadingClient = false;
+    log.record({ message: "MyAddon/Core.lua:1: addon broke", file: "MyAddon/Core.lua", line: 1, call: null, stack: null });
+    expect(log.clientRecords.map((record) => record.message)).toEqual(["no such file"]);
+    expect(log.records.map((record) => record.message)).toEqual(["MyAddon/Core.lua:1: addon broke"]);
+  });
+});
+
 describe("ErrorLog.duringClient", () => {
   it("files errors as the addon's again after an action that throws", () => {
-    const log = new ErrorLog(lua);
+    const log = new ErrorLog(lua, () => false);
     expect(() =>
       log.duringClient(() => {
         throw new Error("host failure");

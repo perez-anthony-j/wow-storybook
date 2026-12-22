@@ -52,6 +52,11 @@ export class Ownership implements OwnerSource {
     }
   }
 
+  /** Whether the host is loading the client's own addons. */
+  get loadingClient(): boolean {
+    return this.loading?.kind === "client";
+  }
+
   running(): NodeOwner {
     if (this.loading?.kind === "client" || this.loading?.kind === "addon") return this.loading;
     let best = this.loading ?? CLIENT_OWNER;

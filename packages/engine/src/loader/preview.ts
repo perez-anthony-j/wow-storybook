@@ -283,7 +283,7 @@ class Session implements PreviewSession {
       textureInfo: () => null,
       atlas: (name) => atlases?.[name.toLowerCase()] ?? null,
     });
-    this.errors = new ErrorLog(lua);
+    this.errors = new ErrorLog(lua, () => this.ownership.loadingClient);
 
     const output = lua.createFunction("print", (line) => {
       this.printed.push(String(line));
@@ -392,7 +392,7 @@ class Session implements PreviewSession {
    */
   loadClient(problems: readonly AddonProblem[], addons: readonly AddonLoad[]): void {
     this.clientLoaded = true;
-    this.ownership.during(CLIENT_OWNER, () => this.errors.duringClient(() => {
+    this.ownership.during(CLIENT_OWNER, () => {
       this.recordProblems(problems);
       for (const load of addons) {
         const known: KnownAddon = { name: load.name, toc: load.toc, client: true, owner: CLIENT_OWNER, loaded: false };
@@ -401,7 +401,7 @@ class Session implements PreviewSession {
       }
       const setPrintHandler = this.lua.getGlobal("setprinthandler");
       if (isFunction(setPrintHandler)) this.errors.call("load", setPrintHandler, [this.capturedPrint]);
-    }));
+    });
   }
 
   loadDependencies(problems: readonly AddonProblem[], addons: readonly AddonLoad[]): void {

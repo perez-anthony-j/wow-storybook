@@ -52,8 +52,9 @@ export class NotModelledLog {
  * starts at a global table.
  *
  * Errors raised by the client's own code go to `clientRecords` instead of
- * `records`: every error recorded inside {@link duringClient}, and every
- * error located in a client file, whatever code called it. A stack keeps
+ * `records`: every error recorded while `loadingClient` says the client's
+ * addons are loading or inside {@link duringClient}, and every error located
+ * in a client file, whatever code called it. A stack keeps
  * the addon code that led to such an error; its shortened chunk names are
  * replaced by the full ones.
  */
@@ -64,10 +65,12 @@ export class ErrorLog {
   private readonly sources = new Map<string, string>();
   private readonly resolved = new Map<string, string>();
   private current: Phase = "load";
+  private readonly loadingClient: () => boolean;
   private inClient = false;
 
-  constructor(lua: LuaRuntime) {
+  constructor(lua: LuaRuntime, loadingClient: () => boolean) {
     this.lua = lua;
+    this.loadingClient = loadingClient;
   }
 
   get phase(): Phase {
@@ -86,7 +89,7 @@ export class ErrorLog {
   record(error: LuaError, phase: Phase = this.current): void {
     const stack = error.stack === null ? null : error.stack.replace(SHORTENED_FRAME, (_, indent: string, file: string) => `${indent}${this.resolveFile(file)}:`);
     const record = { ...error, stack, call: error.call ?? this.missingName(error), phase };
-    const client = this.inClient || (record.file !== null && isClientFile(record.file));
+    const client = this.loadingClient() || this.inClient || (record.file !== null && isClientFile(record.file));
     (client ? this.clientRecords : this.records).push(record);
   }
 
